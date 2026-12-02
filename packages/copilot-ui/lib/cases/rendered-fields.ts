@@ -1,9 +1,10 @@
 /**
  * The `activeCase` fields the surfaces under `ContentArea` and `ChatWindow`
- * render: the chat, the case header and its details, and the resolution card.
- * Both memos compare every one, so a merge that changes a single field (the
- * reconcile's list fallback keeps the `outcome` reference) still re-renders.
- * A surface that starts reading another field adds it here.
+ * read (the chat, the case header and its details, and the resolution card),
+ * plus `closure_reason`, which none reads today and is kept for parity with
+ * the record. Both memos compare every one, so a merge that changes a single
+ * field (the reconcile's list fallback keeps the `outcome` reference) still
+ * re-renders. A surface that starts reading another field adds it here.
  */
 import type { UserCase } from '../../types/case';
 
