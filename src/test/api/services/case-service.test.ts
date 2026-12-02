@@ -1,6 +1,4 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import * as caseService from '@faultmaven/copilot-ui/lib/api/services/case-service';
 import vocabularies from '@faultmaven/copilot-ui/types/contract-vocabularies.json';
 import * as client from '@faultmaven/copilot-ui/lib/api/client';
@@ -1054,112 +1052,57 @@ describe('Case Service', () => {
     });
   });
 
-  describe('CLOSURE_DISPLAY_INFO', () => {
-    // The real keys are the contract's `ClosureReason` values, plus the
-    // defensive 'other' fallback. This is the single source of truth for
-    // closure-reason labels; ResolutionActionsCard and HeaderSummary source
-    // their labels here.
-    it('provides both a full label and a compact shortLabel for every entry', () => {
-      for (const info of Object.values(caseService.CLOSURE_DISPLAY_INFO)) {
-        expect(info.label.length).toBeGreaterThan(0);
-        expect(info.shortLabel.length).toBeGreaterThan(0);
-      }
+  // The outcome record is the one source of every closure label (#2615). Only
+  // `GET /cases/{id}` carries it, so a list row must carry no key: a spread
+  // merge of one into the open case then keeps the outcome a case read put
+  // there, and a newer case read replaces it.
+  describe('the outcome a case row carries', () => {
+    const row = { case_id: 'c1', title: 't', state: 'closed', created_at: '2026-12-01T00:00:00Z', user_id: 'u1', enterprise_id: 'e1' };
+    const outcome = (title: string) => ({
+      closure: { reason: 'inquiry_only' as const, label: `Closed — ${title}`, title, short_label: title, statement: null },
+      solution_label: 'Not verified',
+    });
+    const respondWith = (body: unknown) =>
+      vi.mocked(client.authenticatedFetchWithRetry).mockResolvedValue(mockResponse(body) as unknown as Response);
+
+    it('a list row yields no outcome key', async () => {
+      respondWith({ cases: [row] });
+      const [listed] = await caseService.getUserCases({ limit: 25 });
+      expect('outcome' in listed).toBe(false);
     });
 
-    it('labels exactly the ClosureReason values the vendored contract publishes', () => {
-      const labelled = Object.keys(caseService.CLOSURE_DISPLAY_INFO).filter((k) => k !== 'other');
-      const published = vocabularies.ClosureReason.map(({ value }) => value);
-      expect(labelled.sort()).toEqual(published.sort());
+    it('a case read carries the outcome verbatim, and null as null', async () => {
+      respondWith({ ...row, outcome: outcome('Inquiry only') });
+      expect((await caseService.getCase('c1')).outcome).toEqual(outcome('Inquiry only'));
+      respondWith({ ...row, outcome: null });
+      const none = await caseService.getCase('c1');
+      expect('outcome' in none && none.outcome === null).toBe(true);
+    });
+
+    it('a list-row merge keeps the held outcome; a newer case read replaces it', async () => {
+      respondWith({ ...row, outcome: outcome('Fix deferred') });
+      const held = await caseService.getCase('c1');
+      respondWith({ cases: [row] });
+      const [listed] = await caseService.getUserCases({ limit: 25 });
+      expect({ ...held, ...listed }.outcome).toEqual(outcome('Fix deferred'));
+
+      respondWith({ ...row, outcome: outcome('False alarm') });
+      const newer = await caseService.getCase('c1');
+      expect({ ...held, ...newer }.outcome).toEqual(outcome('False alarm'));
     });
   });
 
-  // Every consumer must degrade an UNKNOWN reason to the `other` entry rather
-  // than rendering nothing. CaseDetails is where this matters most: it shows
-  // the closure row only when the closure summary was SKIPPED, i.e. when the
-  // label is the user's only signal of why the case closed. Requiring a map hit
-  // there dropped the row entirely for a reason this build does not know —
-  // a case still carrying a retired value, or a backend that adds a reason
-  // before the extension ships.
-  // `closureDisplayFor` is the ONE resolver every consumer uses. Testing the
-  // idiom (`map[x] ?? other`) instead would assert nothing about the callers —
-  // an earlier version of these tests passed while CaseDetails still required a
-  // map hit and dropped its Closure row for unknown reasons.
-  describe('closureDisplayFor', () => {
-    // No published meaning covers an unknown reason, so its description is
-    // client copy.
-    const FALLBACK = { label: 'Other', shortLabel: 'Closed', description: 'Case closed.' };
-
-    it('resolves an unknown reason to the defensive `other` entry', () => {
-      expect(caseService.closureDisplayFor('a_reason_this_build_never_heard_of')).toEqual(FALLBACK);
-    });
-
-    it('resolves a retired backend reason to something renderable', () => {
-      // Pre-migration rows carry `closed_after_investigation`. It is gone from
-      // the backend vocabulary, so the map must not know it — but the closure
-      // row is the user's only signal when the summary was skipped.
-      expect(
-        Object.hasOwn(caseService.CLOSURE_DISPLAY_INFO, 'closed_after_investigation'),
-      ).toBe(false);
-      expect(caseService.closureDisplayFor('closed_after_investigation')).toEqual(FALLBACK);
-    });
-
-    it('resolves null and undefined rather than throwing', () => {
-      expect(caseService.closureDisplayFor(null)).toEqual(FALLBACK);
-      expect(caseService.closureDisplayFor(undefined)).toEqual(FALLBACK);
-    });
-
-    it('resolves a prototype key to the fallback, not to a function', () => {
-      // An inherited key is not a label: `constructor` used to index through to
-      // Object, whose `shortLabel` is undefined.
-      expect(caseService.closureDisplayFor('constructor')).toEqual(FALLBACK);
-    });
-
-    it('labels resolution_declined (contract 14.8.0) as a confirmed fix, not Other', () => {
-      // Before 14.8.0 was adopted this reason fell back to `other`, and the
-      // header read "Closed - Other" on a case whose fix was confirmed.
-      const info = caseService.closureDisplayFor('resolution_declined');
-      expect(info.label).toBe('Fix confirmed');
-      expect(info.shortLabel).toBe('Fix Confirmed');
-    });
-
-    it('labels mitigation_sufficient "Mitigation applied" / "Mitigated"', () => {
-      // FaultMaven/faultmaven#2100, owner ruling 2026-11-07: the reason covers
-      // a mitigation observed relieving the symptom as well as one the user
-      // declared stable, and only the declaration says "stabilized". The
-      // labels read "Stabilized by mitigation" / "Stabilized".
-      const info = caseService.closureDisplayFor('mitigation_sufficient');
-      expect(info.label).toBe('Mitigation applied');
-      expect(info.shortLabel).toBe('Mitigated');
-    });
-
-    it('pairs every published reason with its labels and its published meaning, verbatim', () => {
+  // What a reason MEANS is the contract's, vendored verbatim; no label is.
+  describe('closureMeaningFor', () => {
+    it('returns every published reason\'s meaning verbatim', () => {
       for (const { value, meaning } of vocabularies.ClosureReason) {
-        expect(caseService.closureDisplayFor(value)).toEqual({
-          ...caseService.CLOSURE_DISPLAY_INFO[value as keyof typeof caseService.CLOSURE_DISPLAY_INFO],
-          description: meaning,
-        });
+        expect(caseService.closureMeaningFor(value)).toBe(meaning);
       }
     });
 
-    // Pins the centralisation itself. The property is a source-level one — "no
-    // consumer resolves a closure reason on its own" — so it is asserted at the
-    // source level. The behavioural alternative would need a full CaseDetails
-    // render, and an earlier version of these tests exercised the `?? other`
-    // IDIOM instead, which passed happily while CaseDetails still required a
-    // map hit and dropped its Closure row.
-    it('is the only closure-display resolution path in the UI', () => {
-      const consumers = [
-        'packages/copilot-ui/shared/ui/components/case-header/CaseDetails.tsx',
-        'packages/copilot-ui/shared/ui/components/case-header/HeaderSummary.tsx',
-        'packages/copilot-ui/shared/ui/components/ResolutionActionsCard.tsx',
-      ];
-      for (const rel of consumers) {
-        const src = readFileSync(resolve(process.cwd(), rel), 'utf8');
-        expect(
-          src.includes('CLOSURE_DISPLAY_INFO['),
-          `${rel} indexes CLOSURE_DISPLAY_INFO directly; use closureDisplayFor()`,
-        ).toBe(false);
-        expect(src.includes('closureDisplayFor(')).toBe(true);
+    it('has no meaning for an unknown, retired, prototype or missing reason', () => {
+      for (const reason of ['a_reason_this_build_never_heard_of', 'closed_after_investigation', 'constructor', null, undefined]) {
+        expect(caseService.closureMeaningFor(reason)).toBeUndefined();
       }
     });
   });

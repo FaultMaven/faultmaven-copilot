@@ -55,7 +55,7 @@ beside it fails the run) and writes it twice:
 - `packages/copilot-ui/types/contract-vocabularies.json`, its `vocabularies`.
   It is the only one runtime code imports, so no changelog text reaches the
   bundle. The CaseDetails Closure row renders each `ClosureReason` meaning from
-  it verbatim; the labels stay client copy.
+  it verbatim; the labels are the server's (`outcome.closure`).
 
 ## What turns `api-types-drift` red
 

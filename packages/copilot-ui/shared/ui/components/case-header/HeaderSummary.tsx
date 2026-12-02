@@ -13,7 +13,7 @@ import type {
   UserCase,
 } from '../../../../types/case';
 import type { UserCaseState } from '../../../../lib/api';
-import { STAGE_DISPLAY_INFO, closureDisplayFor, STATUS_LABELS, getValidActions } from '../../../../lib/api/services/case-service';
+import { STAGE_DISPLAY_INFO, STATUS_LABELS, getValidActions } from '../../../../lib/api/services/case-service';
 import { SeverityChip, ChevronDownIcon, getPhaseIcon, formatTimeAgo } from './shared';
 import { createLogger } from '../../../../lib/utils/logger';
 
@@ -168,18 +168,17 @@ export const HeaderSummary: React.FC<HeaderSummaryProps> = ({
       setTimeout(() => setIdCopied(false), 1500);
     });
   };
-  // Status label — shows substage for INVESTIGATING, closure reason for CLOSED.
-  // Defensive default: when closure_reason is null/missing/unrecognized,
-  // fall back to the 'other' enum entry rather than the bare literal "Closed".
+  // Status label — shows substage for INVESTIGATING, the server's closure title
+  // for CLOSED (#2615). Without the case's outcome record (a list row, an older
+  // core, a case with none) it is a bare "Closed", never a label of our own.
   const getStatusLabel = (status: string): string => {
     // Defensive: a malformed/missing state must never crash the header
     // (a white-screened panel is strictly worse than a blank label).
     if (!status) return '—';
     if (status === caseData.state) {
       if (status === 'closed') {
-        const reason = activeCase?.closure_reason;
-        const info = closureDisplayFor(reason);
-        return `Closed - ${info.label}`;
+        const title = activeCase?.outcome?.closure?.title;
+        return title ? `Closed - ${title}` : STATUS_LABELS.closed;
       }
     }
     return STATUS_LABELS[status as UserCaseState] || status.charAt(0).toUpperCase() + status.slice(1);

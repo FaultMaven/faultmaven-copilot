@@ -78,6 +78,12 @@ export interface UserCase {
    * carries it; a list row has no key. Best-effort: see `lib/cases/deleting.ts`.
    */
   deleting?: boolean;
+  /**
+   * The case's outcome record as the server publishes it: the one source of
+   * every closure label the copilot shows (#2615). Only `GET /cases/{id}`
+   * carries it; a list row has no key.
+   */
+  outcome?: components['schemas']['CaseOutcomeView'] | null;
 }
 
 

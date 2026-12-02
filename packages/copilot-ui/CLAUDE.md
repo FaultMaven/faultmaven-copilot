@@ -474,14 +474,16 @@ verdict handling to the published values.
 
 **Post-terminal card** (`shared/ui/components/ResolutionActionsCard.tsx`) is a
 status banner, not navigation: "Case Resolved" with root cause and stats, or
-"Case Closed" with the `shortLabel` from `CLOSURE_DISPLAY_INFO` (keyed on the
-contract's `ClosureReason`, so a reason with no label fails `tsc`, plus an
-`other` fallback every consumer uses for a reason this build does not know:
-one newer than the pin, or a retired one still stored on an old case). The
-labels are client copy; the meaning is not. `closureDisplayFor` pairs them with
-each reason's published meaning from `types/contract-vocabularies.json`, which
-the CaseDetails Closure row renders verbatim; only the fallback's "Case
-closed." is ours.
+"Case Closed" with the server's `outcome.closure.short_label`. Every closure
+label is the server's, read verbatim from the case's outcome record
+(`UserCase.outcome.closure`, carried only by `GET /cases/{id}`; #2615): the
+CLOSED pill reads "Closed - {title}", and the CaseDetails Closure row shows
+`title`, then `statement`, then the reason's published meaning
+(`closureMeaningFor`, from `types/contract-vocabularies.json`). No copilot
+source maps a closure reason to text; `reason` only branches or keys that
+meaning. Without `outcome.closure` (a list row, a core before 16.8.0, a case
+with no record) the pill reads a bare "Closed" and the card and row show no
+label.
 **No Dashboard link**: closure and resolution summaries are rendered inline in
 the chat reply at generation time, so a card linking to the Dashboard's Report
 tab for a summary already visible above is noise. Runbooks are user-requested
