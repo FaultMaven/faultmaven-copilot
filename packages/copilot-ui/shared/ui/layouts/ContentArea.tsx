@@ -14,6 +14,7 @@ import React from 'react';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { ChatInterface } from '../components/ChatInterface';
 import { createLogger } from '../../../lib/utils/logger';
+import { sameRenderedCase } from '../../../lib/cases/rendered-fields';
 
 const log = createLogger('ContentArea');
 import type { UserCase, TurnIntent, QuerySource } from '../../../lib/api';
@@ -190,19 +191,19 @@ const arePropsEqual = (prevProps: ContentAreaProps, nextProps: ContentAreaProps)
   // A session minted after mount: the case header's query keys on it.
   if (prevProps.sessionId !== nextProps.sessionId) return false;
 
-  // Re-render on conversation content changes
-  const prevConv = prevProps.conversations[prevProps.activeCaseId || ''] || [];
-  const nextConv = nextProps.conversations[nextProps.activeCaseId || ''] || [];
-  if (prevConv.length !== nextConv.length) return false;
+  // The store replaces a case's conversation array only when it writes that
+  // case's conversation, so a row replaced in place still reaches the chat.
+  const caseKey = nextProps.activeCaseId || '';
+  if (prevProps.conversations[caseKey] !== nextProps.conversations[caseKey]) return false;
 
-  // Re-render on failed operations changes
-  if (prevProps.failedOperations.length !== nextProps.failedOperations.length) return false;
+  // The panel filters a new failed-operations array on every render, so its
+  // elements are compared, not the array.
+  const prevOps = prevProps.failedOperations;
+  const nextOps = nextProps.failedOperations;
+  if (prevOps.length !== nextOps.length || prevOps.some((op, i) => op !== nextOps[i])) return false;
 
-  // Re-render on active case object changes (case_id, status, or the outcome
-  // record, which can land after the status change and holds the closure labels)
-  if (prevProps.activeCase?.case_id !== nextProps.activeCase?.case_id) return false;
-  if (prevProps.activeCase?.state !== nextProps.activeCase?.state) return false;
-  if (prevProps.activeCase?.outcome !== nextProps.activeCase?.outcome) return false;
+  // Every active-case field a surface below renders.
+  if (!sameRenderedCase(prevProps.activeCase, nextProps.activeCase)) return false;
 
   // Ignore function reference changes (callbacks are stable from parent)
   return true;
