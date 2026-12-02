@@ -20,6 +20,7 @@ import { SuggestionCard } from "./SuggestionCard";
 import { EnhancedCaseHeader } from "./case-header/EnhancedCaseHeader";
 import { ResolutionActionsCard } from "./ResolutionActionsCard";
 import { caseApi } from "../../../lib/api/case-service";
+import { sameRenderedCase } from "../../../lib/cases/rendered-fields";
 import { createLogger } from "../../../lib/utils/logger";
 import { displayedTurn, investigationTurnFor } from "../../../lib/state/turn-label";
 import type { CaseUIResponse, UserCase } from "../../../types/case";
@@ -566,14 +567,8 @@ export const ChatWindow = memo(ChatWindowComponent, (prevProps, nextProps) => {
   // state, both compared here.
   return (
     prevProps.conversation === nextProps.conversation &&
-    prevProps.activeCase?.case_id === nextProps.activeCase?.case_id &&
-    prevProps.activeCase?.state === nextProps.activeCase?.state &&
-    prevProps.activeCase?.closure_reason === nextProps.activeCase?.closure_reason &&
-    prevProps.activeCase?.closed_at === nextProps.activeCase?.closed_at &&
-    // ResolutionActionsCard's fallback duration ends at `resolved_at || closed_at`.
-    prevProps.activeCase?.resolved_at === nextProps.activeCase?.resolved_at &&
-    // The closure labels' one source; it can land after the state change.
-    prevProps.activeCase?.outcome === nextProps.activeCase?.outcome &&
+    // Every active-case field the header and the resolution card render.
+    sameRenderedCase(prevProps.activeCase, nextProps.activeCase) &&
     prevProps.loading === nextProps.loading &&
     prevProps.sessionId === nextProps.sessionId &&
     prevProps.isNewUnsavedChat === nextProps.isNewUnsavedChat &&
