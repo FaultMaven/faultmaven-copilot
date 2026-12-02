@@ -905,14 +905,13 @@ export interface paths {
          *     standalone) AND the caller actually belongs to at least one Team, since a
          *     user with no Team has nothing to target.
          *
-         *     ``global`` is the platform tier, so it is reported only to a
-         *     ``platform_admin``: every route that publishes at global scope requires
-         *     that role — upload, convert and manual authoring alike, each for
-         *     ``scope == "global"`` (#1377 removed upload's route-level operator gate,
-         *     which had made uploading a privilege rather than the tier it guarded). Reporting it to everyone made the
-         *     dashboard offer a target the backend then refused, which is the drift this
-         *     endpoint exists to prevent — its whole point is to reflect the caller's
-         *     real capability rather than a hardcoded assumption.
+         *     ``global`` is the platform tier, so it is reported only when the caller
+         *     may author global content: under a single tenant, a ``platform_admin``;
+         *     under ``TENANT_PROVIDER=multi``, nobody, because global content is seeded
+         *     by the audited ``kb_seed`` path (#2335). The answer comes from
+         *     ``is_global_authoring_allowed``; the publish routes (upload, convert,
+         *     manual authoring) refuse the rest. Offering a target the backend then
+         *     refuses is the drift this endpoint exists to prevent.
          *
          *     Scopes are returned narrowest-to-widest: ``personal | team | global``.
          */
@@ -1033,7 +1032,9 @@ export interface paths {
          *     Returns:
          *         Empty object (200 OK per RFC 7009), or an RFC 6749 §5.2 error body.
          *
-         *     Note: Returns 200 even if token doesn't exist (per RFC 7009)
+         *     Note: Returns 200 even if token doesn't exist (per RFC 7009). A refresh
+         *     token naming another client than `client_id` is refused with 400
+         *     `invalid_grant` and stays usable (RFC 7009 §2.1).
          */
         post: operations["revoke_api_v1_auth_oauth_revoke_post"];
         delete?: never;
@@ -1414,6 +1415,13 @@ export interface paths {
          *     Initial status is INQUIRY (problem definition phase).
          *
          *     Returns CaseSummary with basic case info and milestone progress.
+         *
+         *     A retry under the same ``Idempotency-Key`` is answered with the first
+         *     request's 201, ``X-Idempotency-Replayed: true``, and creates nothing; one
+         *     overlapping the first waits for that answer. 409
+         *     ``IDEMPOTENCY_REQUEST_IN_PROGRESS`` + ``Retry-After`` when the first has
+         *     not answered within the wait: wait, then reload, since the case may
+         *     already exist (#2655).
          */
         post: operations["create_case_api_v1_cases_post"];
         delete?: never;
@@ -1514,10 +1522,12 @@ export interface paths {
          * Update Case
          * @description Update case details
          *
-         *     Updates case metadata such as title, description, state, priority, and tags.
-         *     Only the case's DRIVER may update it (ADR-020 D2): a reader who does not
-         *     drive it gets 403 ``CASE_NOT_DRIVER``, a caller who cannot read it 404
-         *     ``CASE_NOT_FOUND`` (#2806).
+         *     Updates the case's title or description. Any other field, ``state``
+         *     included, is refused with 422 before the case is read; a case is closed
+         *     through ``POST /cases/{case_id}/close`` (#2823). Only the case's DRIVER
+         *     may update it (ADR-020 D2): a reader who does not drive it gets 403
+         *     ``CASE_NOT_DRIVER``, a caller who cannot read it 404 ``CASE_NOT_FOUND``
+         *     (#2806).
          */
         put: operations["update_case_api_v1_cases__case_id__put"];
         post?: never;
@@ -1549,12 +1559,12 @@ export interface paths {
          *     Any other reader — the driver included — is refused with 403.
          *
          *     While a turn on the case, or work one started (its upload links, evidence
-         *     indexing, a runbook draft), is still running, on any server, the delete
-         *     answers 409 `CASE_WORK_IN_PROGRESS` with `Retry-After` and clears nothing.
-         *     A turn sent while the delete runs is refused with 409
-         *     `CASE_DELETE_IN_PROGRESS`, and `GET /cases/{case_id}` reads
-         *     `deleting: true` while the delete's tombstone stands: until it is removed
-         *     or lapses, or the case is gone (404) (#2510).
+         *     indexing, a runbook draft), or a title generation on the case is still
+         *     running, on any server, the delete answers 409 `CASE_WORK_IN_PROGRESS`
+         *     with `Retry-After` and clears nothing. A turn or a title generation sent
+         *     while the delete runs is refused with 409 `CASE_DELETE_IN_PROGRESS`, and
+         *     `GET /cases/{case_id}` reads `deleting: true` while the delete's tombstone
+         *     stands: until it is removed or lapses, or the case is gone (404) (#2510).
          *     If whether work is in flight cannot be read, the delete answers 503
          *     `CASE_DELETE_UNAVAILABLE` with `Retry-After` and clears nothing (#2096).
          *
@@ -2027,6 +2037,15 @@ export interface paths {
          *       driver's (ADR-020 D2), so any other reader is refused here before any
          *       title is generated (#2806).
          *     - 404 ``CASE_NOT_FOUND``: the caller cannot read the case.
+         *     - 409 ``CASE_DELETE_IN_PROGRESS``: the case is being deleted; nothing was
+         *       generated or written. The call holds the case's in-flight lease while it
+         *       generates and writes the title, as a turn does, so a delete of the case
+         *       meanwhile answers 409 ``CASE_WORK_IN_PROGRESS`` (#2580).
+         *     - 409 ``IDEMPOTENCY_KEY_REUSE``: the ``Idempotency-Key`` was used for a
+         *       different request body; nothing was generated or written.
+         *     - 409 ``IDEMPOTENCY_REQUEST_IN_PROGRESS`` + ``Retry-After``: a request
+         *       with this ``Idempotency-Key`` has not answered within the wait; nothing
+         *       of this one ran, and the first may have (#2655).
          *     - 422: ValidationException body — see ``api/exception_handlers.py``
          *       and ``docs/architecture/specifications/exception-contract.md``.
          *       Raised when there is insufficient meaningful context to generate
@@ -2081,7 +2100,8 @@ export interface paths {
          *     key this caller already used on this case:
          *
          *     - for the same turn (same fields, same file content), once it committed →
-         *       **200** with that turn's response, unchanged, and
+         *       **200** with that turn's response, unchanged but for `sources`, gated
+         *       for this caller as a live answer's are, and
          *       `X-Idempotency-Replayed: true`. Nothing runs and nothing is charged.
          *     - for a different turn → **409** `x-error-code: IDEMPOTENCY_KEY_REUSE`.
          *     - while the first is still running → **409** `x-error-code:
@@ -2090,8 +2110,12 @@ export interface paths {
          *       bound, not when it finishes.
          *
          *     A response lost after the commit (a disconnect, a timeout on the client's
-         *     side) is recovered by retrying with the same key. Without a key, every
-         *     request runs as a new turn.
+         *     side) is recovered by retrying with the same key, and so is a **500**
+         *     `x-error-code: TURN_OUTCOME_UNKNOWN`: the turn may have committed (its
+         *     commit failed without the database saying it rolled back, or answering it
+         *     failed). A 500 with any other code means nothing of the turn committed; one
+         *     with no code failed outside the route and says nothing, so treat it as
+         *     `TURN_OUTCOME_UNKNOWN`. Without a key, every request runs as a new turn.
          *
          *     **A case being deleted.** A turn holds the case's in-flight lease from
          *     here to its end, so a delete of the case refuses while it runs; one that
@@ -2327,7 +2351,8 @@ export interface paths {
         };
         /**
          * Get Conversion By Case
-         * @description Get the conversion job and drafts for a specific case.
+         * @description Get the conversion job and drafts for a specific case: its latest job,
+         *     as `GET /knowledge/conversions/{conversion_id}` returns it.
          */
         get: operations["get_conversion_by_case_api_v1_knowledge_conversions_by_case__case_id__get"];
         put?: never;
@@ -2348,6 +2373,12 @@ export interface paths {
         /**
          * Get Conversion
          * @description Get conversion job details with all drafts.
+         *
+         *     Every draft is stored with its score. Only a knowledge-base upload's draft
+         *     stored before #2661, which has none, is checked on its first read, so that
+         *     read alone can answer the runbook check's 422, 503 or 500. Its score, or
+         *     the 422's refusal, is then stored: a stored refusal answers the same 422
+         *     on every later read, with no check.
          */
         get: operations["get_conversion_api_v1_knowledge_conversions__conversion_id__get"];
         put?: never;
@@ -2426,10 +2457,18 @@ export interface paths {
          *     request answers **503**, a retryable server-side condition, with a generic
          *     detail, and the draft stays a draft.
          *
+         *     Verifying rewrites the frontmatter, which can lengthen the text; a verified
+         *     text longer than a draft may be (100,000 characters) is refused **422**
+         *     before anything is written, its detail naming both lengths, and the draft
+         *     stays a draft (#3155).
+         *
          *     With ``INDEX_REQUEST_WINDOW_SECONDS`` set, a draft whose indexing would not
          *     fit the window is refused before anything is written, and stays a draft:
          *     **413** ``KNOWLEDGE_DOCUMENT_TOO_LARGE`` or **503**
-         *     ``KNOWLEDGE_INDEXING_BUSY`` + ``Retry-After`` (#2055).
+         *     ``KNOWLEDGE_INDEXING_BUSY`` + ``Retry-After`` (#2055). An embed that failed
+         *     is **503** ``KNOWLEDGE_EMBEDDER_UNAVAILABLE`` or
+         *     ``KNOWLEDGE_EMBEDDER_TIMEOUT``, its detail a sentence per cause, and the
+         *     draft stays a draft (#2461).
          */
         post: operations["verify_draft_api_v1_knowledge_conversions__conversion_id__drafts__draft_id__verify_post"];
         delete?: never;
@@ -2459,10 +2498,12 @@ export interface paths {
          *     **Retries (`Idempotency-Key`).** A keyed conversion commits a receipt with
          *     its job, in the same transaction. A request with a key this caller already
          *     used for a conversion: the same file and fields, once the job committed →
-         *     **201** with that job's body and `X-Idempotency-Replayed: true`, and no new
-         *     job or drafts; a different file or fields → **409** `IDEMPOTENCY_KEY_REUSE`;
-         *     the first still running → **409** `KB_REQUEST_IN_PROGRESS` with
-         *     `Retry-After`. Without a key, every request converts again.
+         *     **201** with that job as `GET /knowledge/conversions/{conversion_id}`
+         *     returns it now (its drafts as edited, verified or discarded since) and
+         *     `X-Idempotency-Replayed: true`, and no new job or drafts; a different file
+         *     or fields → **409** `IDEMPOTENCY_KEY_REUSE`; the first still running →
+         *     **409** `KB_REQUEST_IN_PROGRESS` with `Retry-After`. Without a key, every
+         *     request converts again.
          */
         post: operations["convert_document_api_v1_knowledge_convert_post"];
         delete?: never;
@@ -2540,7 +2581,10 @@ export interface paths {
          *     fit is refused before anything is saved: **413** `x-error-code:
          *     KNOWLEDGE_DOCUMENT_TOO_LARGE` when the document alone cannot fit (split
          *     it), **503** `x-error-code: KNOWLEDGE_INDEXING_BUSY` with `Retry-After`
-         *     when the indexing queued on this server leaves no room for it.
+         *     when the indexing queued on this server leaves no room for it. An embed
+         *     that failed is **503** `KNOWLEDGE_EMBEDDER_UNAVAILABLE` or
+         *     `KNOWLEDGE_EMBEDDER_TIMEOUT`, its detail a sentence per cause; nothing is
+         *     saved (#2461).
          */
         post: operations["upload_document_api_v1_knowledge_documents_post"];
         delete?: never;
@@ -2753,7 +2797,10 @@ export interface paths {
          *     re-indexing would not fit the window is refused with **413**
          *     ``KNOWLEDGE_DOCUMENT_TOO_LARGE`` or **503** ``KNOWLEDGE_INDEXING_BUSY`` +
          *     ``Retry-After``, as on upload. Either way nothing is saved, and search
-         *     serves what it served before (#2055).
+         *     serves what it served before (#2055). A failed re-index is **503** with
+         *     one detail for every cause; an embed that failed also carries
+         *     ``x-error-code`` ``KNOWLEDGE_EMBEDDER_UNAVAILABLE`` or
+         *     ``KNOWLEDGE_EMBEDDER_TIMEOUT`` (#2461).
          */
         put: operations["update_document_api_v1_knowledge_documents__document_id__put"];
         post?: never;
@@ -2879,7 +2926,12 @@ export interface paths {
          *     window (#2055): a draft the window has no room left for is ``deferred``
          *     (unverified; verify it again), as is every draft after it, and the envelope
          *     counts them in ``deferred``. A draft too large for any window is
-         *     ``failed``.
+         *     ``failed``. From the first draft the runbook check is busy for or cannot
+         *     run on, every draft is ``deferred`` too; one it stops for its input alone
+         *     is ``failed`` with the reason's sentence, and one whose check raised is
+         *     ``failed`` by the error's class (#2661). A draft whose verified text would
+         *     be longer than a draft may be (100,000 characters) is ``failed`` with the
+         *     refusal's sentence, and stays a draft (#3155).
          */
         post: operations["verify_batch_api_v1_knowledge_drafts_verify_batch_post"];
         delete?: never;
@@ -2951,6 +3003,12 @@ export interface paths {
          *     detail. It can do so MID-WALK: the files imported before the failing one
          *     stay imported (each is its own draft), and a second scan skips them and
          *     imports the rest.
+         *
+         *     A file the runbook check stops for its input alone is listed in
+         *     ``errors``; a check that is busy or cannot run stops the scan the same way,
+         *     with **503** ``RUNBOOK_VALIDATION_BUSY`` or
+         *     ``RUNBOOK_VALIDATION_UNAVAILABLE`` + ``Retry-After`` (#2661), and a check
+         *     that raises with the generic **500** ``SERVICE_ERROR``.
          */
         post: operations["scan_for_runbooks_api_v1_knowledge_scan_post"];
         delete?: never;
@@ -4439,6 +4497,13 @@ export interface components {
             pasted_content?: string | null;
             /** Query */
             query?: string | null;
+            /**
+             * Query Source
+             * @description Who wrote `query`: `typed` (the user typed it into the message box), `chosen` (the user chose it: a chip or a status change) or `generated` (the client wrote it). Only typed text is searched for system output to offer back as data. Absent or empty, it is `typed`.
+             * @default typed
+             * @enum {string}
+             */
+            query_source: "typed" | "chosen" | "generated";
             /** Source Url */
             source_url?: string | null;
         };
@@ -4566,6 +4631,33 @@ export interface components {
          */
         CaseAccess: "read" | "write";
         /**
+         * CaseClosureView
+         * @description Why a CLOSED case ended, as its terminal outcome record states it.
+         */
+        CaseClosureView: {
+            /**
+             * Label
+             * @description The closure summary's sentence: the line the case's closure summary states, saying the case closed and why. Display copy, not contract: its text may change in any release, so branch on `reason`.
+             */
+            label: string;
+            reason: components["schemas"]["ClosureReason"];
+            /**
+             * Short Label
+             * @description The reason's compact form in title case, for a surface already saying the case closed. Display copy, not contract: its text may change in any release, so branch on `reason`.
+             */
+            short_label: string;
+            /**
+             * Statement
+             * @description The case's closing line, composed from its outcome record: the line the chat states when the case closes, for every reader. Display copy, not contract: its text may change in any release, so branch on `reason`. Null on a record below shape 7, the shape that added the reported turns, until `fm-backfill-case-outcome` rewrites it.
+             */
+            statement?: string | null;
+            /**
+             * Title
+             * @description The reason's name in sentence case, for a heading or after "Closed -". Display copy, not contract: its text may change in any release, so branch on `reason`.
+             */
+            title: string;
+        };
+        /**
          * CaseCreateRequest
          * @description Request to create a new case (v2.0).
          *
@@ -4650,10 +4742,15 @@ export interface components {
              * Format: date-time
              */
             last_activity_at: string;
-            /** Milestones Completed */
+            /**
+             * Milestones Completed
+             * @description The milestones the case's outcome record shows as reached: the list its report states. A mitigation verified and then seen relapsing on a bound re-check is not listed (#2609). Empty for a case with no outcome record.
+             */
             milestones_completed: string[];
             /** Organization Id */
             organization_id?: string | null;
+            /** @description The case's outcome as its outcome record states it. Null for a case with no outcome record; a client then renders a bare closed state for a CLOSED case and no solution row, never a label of its own. */
+            outcome?: components["schemas"]["CaseOutcomeView"] | null;
             /** Pending Milestones */
             pending_milestones: string[];
             /** Resolved At */
@@ -4770,7 +4867,7 @@ export interface components {
             next_offset?: number | null;
             /**
              * Retrieved Count
-             * @description Number of messages successfully retrieved
+             * @description Number of messages returned on this page: fewer than the page consumed when a stored row could not be loaded or converted and was skipped
              */
             retrieved_count: number;
             /**
@@ -4778,6 +4875,19 @@ export interface components {
              * @description Total number of messages in the case
              */
             total_count: number;
+        };
+        /**
+         * CaseOutcomeView
+         * @description A case's outcome, read from its outcome record alone (#2615 S4c-1).
+         */
+        CaseOutcomeView: {
+            /** @description Null unless the case is CLOSED and its terminal outcome record is stored: null on a RESOLVED or open case. A client then renders a bare closed state for a CLOSED case, never a label of its own. */
+            closure?: components["schemas"]["CaseClosureView"] | null;
+            /**
+             * Solution Label
+             * @description The solution row's label, read from the outcome record alone: "Verified" when the record shows `solution_verified`, "Confirmed to work" when the outcome record folded under CLOSED with `resolution_declined`, else "Not verified". Set for every case with an outcome record. Display copy, not contract: its text may change in any release.
+             */
+            solution_label?: string | null;
         };
         /**
          * CaseReport
@@ -5163,10 +5273,9 @@ export interface components {
         };
         /**
          * CaseUIResponse_Resolved
-         * @description UI response for RESOLVED phase.
+         * @description UI response for a RESOLVED or CLOSED case.
          *
          *     Focus: Resolution summary, root cause, solution applied, verification.
-         *     Investigation complete, case closed with solution.
          */
         CaseUIResponse_Resolved: {
             /**
@@ -5198,14 +5307,14 @@ export interface components {
             investigation_turn?: number | null;
             /**
              * Problem Statement
-             * @description Confirmed problem statement carried over from INQUIRY (sourced from case.description).
+             * @description The case's problem statement (`case.description`), null when empty. A case closed from INQUIRY confirmed no statement.
              */
             problem_statement?: string | null;
             /** @description Where the problem statement stood when the case ended, as on the INVESTIGATING response: a case closed as `closed_false_alarm` carries `invalidated` with its `invalidation_finding`, and a statement a revision or an edit changed carries `original_problem_statement`. Null for a case closed from INQUIRY, which confirmed no statement. */
             problem_verification?: components["schemas"]["ProblemVerificationData"] | null;
             /**
              * Reports Available
-             * @description Available reports (incident report, post-mortem, runbook)
+             * @description The case's summary report (resolution or closure), then its runbooks, drafted or published, where the deployment runs the conversion service
              */
             reports_available?: components["schemas"]["ReportAvailability"][];
             /** @description Overall resolution metrics and insights */
@@ -5213,15 +5322,15 @@ export interface components {
             /**
              * Resolved At
              * Format: date-time
-             * @description When case was resolved
+             * @description The case's terminal time: a RESOLVED case's `resolved_at`, a CLOSED case's `closed_at`
              */
             resolved_at: string;
-            /** @description What caused the problem */
+            /** @description The root cause the case concluded, if any */
             root_cause: components["schemas"]["RootCauseSummary"];
-            /** @description Solution that fixed the problem */
+            /** @description The last executed fix, as `SolutionSummary.description` states */
             solution_applied: components["schemas"]["SolutionSummary"];
             /**
-             * @description Case terminal state: 'resolved' (with solution) or 'closed' (without investigation) (enum property replaced by openapi-typescript)
+             * @description The case's terminal state, 'resolved' or 'closed'. A closed case may carry an investigation (enum property replaced by openapi-typescript)
              * @enum {string}
              */
             state: "closed" | "resolved";
@@ -5247,12 +5356,15 @@ export interface components {
              * @description Case actions the USER may select from the status menu — selectability, not legality. Only CLOSED is ever listed, because closing is the one decision that needs no precondition. The two legal edges that never appear here are earned from case content and offered by the agent through a confirmation handshake: INQUIRY → INVESTIGATING by a confirmed problem statement (Gate 1), and INVESTIGATING → RESOLVED by a confirmed root-cause elimination. Requesting either is refused.
              */
             valid_next_states?: components["schemas"]["SelectableNextState"][];
-            /** @description How solution effectiveness was verified */
+            /** @description Whether the fix is confirmed, as `SolutionVerificationData` states */
             verification_status: components["schemas"]["SolutionVerificationData"];
         };
         /**
          * CaseUpdateRequest
-         * @description Request to update an existing case.
+         * @description Request to update an existing case's title or description.
+         *
+         *     Any other field, ``state`` included, is refused with 422: state moves
+         *     through the investigation and ``POST /cases/{case_id}/close`` (#2823).
          */
         CaseUpdateRequest: {
             /**
@@ -5260,8 +5372,6 @@ export interface components {
              * @description Updated description
              */
             description?: string | null;
-            /** @description Updated state (admin only) */
-            state?: components["schemas"]["CaseState"] | null;
             /**
              * Title
              * @description Updated title
@@ -5280,6 +5390,95 @@ export interface components {
          * @enum {string}
          */
         ClosureReason: "inquiry_only" | "closed_false_alarm" | "resolution_declined" | "solution_deferred" | "closed_rca_infeasible" | "mitigation_sufficient" | "closed_restatement_held" | "closed_insufficient_evidence";
+        /**
+         * ContainerMemoryStatus
+         * @description The jobs' address-space caps beside the container's memory limit (#2921).
+         *
+         *     The bounded terms of Principle 14's worst-overlap formula (*Container
+         *     memory*): every slot of every worker pool held at once, each job at its
+         *     ``RLIMIT_AS``, with the buffers its serving process holds for it, each
+         *     serving process's query worker, and an indexing encode, KB or evidence,
+         *     once, as while the host lock holds. Caps, not resident use.
+         *     Reported, never refused.
+         */
+        ContainerMemoryStatus: {
+            /**
+             * Buffers Bytes
+             * @description serving_processes x each pool's slots x its job's buffers, U the upload limit; an answer counts its output limit times the most the process holds of it per byte, reading and parsing it: preparation, 13 x its output limit; Tier 1, 2 x 3U in and 12 x its output limit; the gate, 2 x two texts at the draft bound (4 bytes a character) in and 9 x its output limit (the text verify publishes included: it is refused over the draft bound before the gate call, #3155); a token count, 2U in and 7 x its 1 MiB output limit; a regex search, 2 x 3U in and 7 x its output limit at a file of U MB; the query worker, one query in (192 KiB) and 4 x its 64 KiB output limit.
+             */
+            buffers_bytes: number;
+            /**
+             * Cgroup Source
+             * @description Where the limit was read: 'absent' when neither version's limit file exists; 'unreadable' or 'invalid' when it could not be read or held neither a non-negative integer nor 'max' (v2's no limit, reported as cgroup_v2).
+             * @enum {string}
+             */
+            cgroup_source: "cgroup_v2" | "cgroup_v1" | "absent" | "unreadable" | "invalid";
+            /**
+             * Encode Bytes
+             * @description An encode's RLIMIT_AS, once per container under the host lock.
+             */
+            encode_bytes: number;
+            /**
+             * Encode Without Host Lock Bytes
+             * @description serving_processes x the encode's RLIMIT_AS, the term when no process holds the host lock (knowledge_indexing.host_lock_available).
+             */
+            encode_without_host_lock_bytes: number;
+            /**
+             * Headroom Bytes
+             * @description memory_max_bytes - job_caps_bytes, negative when over: what the limit leaves for unbounded_terms, to compare with their measured resident use. Assumes the host lock holds, as job_caps_bytes does. Null with no limit known.
+             */
+            headroom_bytes: number | null;
+            /**
+             * Job Caps Bytes
+             * @description pools_bytes + buffers_bytes + encode_bytes + query_bytes; unbounded_terms are outside it. Assumes the host lock holds: without it the encode term is encode_without_host_lock_bytes (knowledge_indexing.host_lock_available).
+             */
+            job_caps_bytes: number;
+            /**
+             * Job Caps Exceed Limit
+             * @description True: the jobs' caps alone exceed the limit. False: they alone fit, which says nothing of unbounded_terms, and assumes the host lock holds, as job_caps_bytes does. Null: no limit known.
+             */
+            job_caps_exceed_limit: boolean | null;
+            /**
+             * Memory Max Bytes
+             * @description memory.max (v1: memory.limit_in_bytes). Null under cgroup_v2 or cgroup_v1: no limit at this cgroup; under any other source: unknown.
+             */
+            memory_max_bytes: number | null;
+            /**
+             * Oom Group
+             * @description memory.oom.group: true when one OOM kills the whole container, the API included. Null whenever cgroup_source is not cgroup_v2 (cgroup_v1 has no grouping; otherwise the limit was not read), and when memory.oom.group cannot be read or holds neither 0 nor 1.
+             */
+            oom_group: boolean | null;
+            /**
+             * Pools Bytes
+             * @description serving_processes x each pool's slots x its RLIMIT_AS: document preparation, Evidence Tier 1, the runbook gate, the KB token counts, the regex searches (at a file of U MB).
+             */
+            pools_bytes: number;
+            /**
+             * Query Bytes
+             * @description serving_processes x the query worker's RLIMIT_AS: each serving process embeds its queries in one long-lived worker.
+             */
+            query_bytes: number;
+            /**
+             * Serving Processes
+             * @description WORKERS, or 1 under RELOAD.
+             */
+            serving_processes: number;
+            /**
+             * Tier1 Slots
+             * @description Evidence Tier 1's slots in force.
+             */
+            tier1_slots: number;
+            /**
+             * Unbounded Terms
+             * @description Terms no constant bounds: 'api', each serving process's resident memory; 'supervisor', uvicorn's, above one serving process or under RELOAD; 'encode_buffers', an encode's texts in and output.
+             */
+            unbounded_terms: ("api" | "supervisor" | "encode_buffers")[];
+            /**
+             * Upload Limit Mb
+             * @description MAX_UPLOAD_SIZE_MB.
+             */
+            upload_limit_mb: number;
+        };
         /**
          * DatabaseTimeoutsStatus
          * @description The bounds in force on a database that stops answering (#2280).
@@ -5441,6 +5640,8 @@ export interface components {
              * @description 'local' or 'oauth'
              */
             auth_mode: string;
+            /** @description The jobs' address-space caps for this configuration (Principle 14, Container memory) beside the container's cgroup memory limit and OOM grouping, and whether the caps alone exceed it. */
+            container_memory: components["schemas"]["ContainerMemoryStatus"];
             /** @description The bounds in force on a database that stops answering: the PostgreSQL command, connect and statement timeouts the engine was built with, and the deadline on the token-revocation read. */
             database_timeouts: components["schemas"]["DatabaseTimeoutsStatus"];
             /**
@@ -5491,7 +5692,7 @@ export interface components {
              * Format: date-time
              */
             timestamp: string;
-            /** @description The LLM trace SDK's process policy (crash reporting, content capture, project, ping interval) and the serving worker's trace client: whether its last send reached the backend, and how many traces it holds unsent. */
+            /** @description The LLM trace SDK's process policy (crash reporting, content capture, project, ping interval) and the serving worker's trace client: whether it reaches the backend, and how many traces it holds unsent. */
             trace_backend: components["schemas"]["TraceBackendStatus"];
             /** @description The resolved turn ceiling and response bound for the chat provider in force, as clients read them on GET /api/v1/meta/capabilities. */
             turn_timing: components["schemas"]["TurnTimingStatus"];
@@ -5729,7 +5930,7 @@ export interface components {
             completed_indicators?: string[];
             /**
              * Completed Stage Gates
-             * @description Completed stage-gate milestones (e.g. mitigation_accepted, solution_verified)
+             * @description Completed stage-gate milestones (e.g. mitigation_accepted, solution_verified), as `CaseDetail.milestones_completed` lists them
              */
             completed_stage_gates?: string[];
             /** @description Current stage: DIAGNOSIS | MITIGATION | TREATMENT */
@@ -5865,32 +6066,36 @@ export interface components {
         };
         /**
          * KnowledgeIndexingStatus
-         * @description The KB indexing window and this process's indexing slot (#2055).
+         * @description The KB indexing window and this process's encode order (#2055, #2920).
          *
-         *     Numbers, so not a ``features`` entry. An encode that never returns holds
-         *     the slot until the process restarts. Once it is past its time bound, and
-         *     with a window set, every later KB write is refused 503 meanwhile:
-         *     ``encoding_for_seconds`` far past any document's estimate is that state.
+         *     Numbers, so not a ``features`` entry. A KB encode that never returns is
+         *     killed at its time bound, and the slot frees once its worker is reaped
+         *     (#2851). While one is held past that bound, and with a window set, every
+         *     later KB write is refused 503: ``encoding_for_seconds`` far past any
+         *     document's estimate is that state. An evidence encode is killed at its
+         *     bound the same way (#2905). A job waiting for the host lock behind another
+         *     process's stuck encode keeps its estimate queued: a later write it leaves
+         *     no room for answers ``busy``. ``waiting_for_host_lock`` shows it.
          */
         KnowledgeIndexingStatus: {
             /**
              * Encoding For Seconds
-             * @description How long this process's running KB indexing encode has run; null when none runs.
+             * @description How long this process's running encode, KB or evidence, has run; null when none runs.
              */
             encoding_for_seconds: number | null;
             /**
              * Host Lock Available
-             * @description False while this process's latest attempt to open or lock the host lock file failed: its KB encodes then run without serialising against the other worker processes of the container.
+             * @description False while this process's latest attempt to open or lock the host lock file failed: its encodes, KB or evidence, then run without serialising against the other worker processes of the container.
              */
             host_lock_available: boolean;
             /**
              * Queued
-             * @description KB indexing encodes held in this process: the running one and the ones waiting their turn.
+             * @description This process's encodes, KB and evidence: the running one and the ones waiting their turn.
              */
             queued: number;
             /**
              * Waiting For Host Lock
-             * @description True while this process's indexing slot is blocked on the host lock, behind another worker process's encode.
+             * @description True while this process's encode order is blocked on the host lock, behind another worker process's encode.
              */
             waiting_for_host_lock: boolean;
             /**
@@ -6284,7 +6489,7 @@ export interface components {
         LLMUsageBucket: {
             /**
              * Cache Hit Rate
-             * @description cache_read / (input + cache_read); null when that is 0
+             * @description cache_read / (input + cache_read + cache_write): the share of prompt tokens read from a provider prompt cache; null when the sum is 0
              */
             cache_hit_rate: number | null;
             calls: components["schemas"]["LLMUsageCalls"];
@@ -6351,7 +6556,7 @@ export interface components {
         LLMUsageDay: {
             /**
              * Cache Hit Rate
-             * @description cache_read / (input + cache_read); null when that is 0
+             * @description cache_read / (input + cache_read + cache_write): the share of prompt tokens read from a provider prompt cache; null when the sum is 0
              */
             cache_hit_rate: number | null;
             calls: components["schemas"]["LLMUsageCalls"];
@@ -6384,7 +6589,7 @@ export interface components {
         LLMUsageGroup: {
             /**
              * Cache Hit Rate
-             * @description cache_read / (input + cache_read); null when that is 0
+             * @description cache_read / (input + cache_read + cache_write): the share of prompt tokens read from a provider prompt cache; null when the sum is 0
              */
             cache_hit_rate: number | null;
             calls: components["schemas"]["LLMUsageCalls"];
@@ -6609,7 +6814,7 @@ export interface components {
             role: "user" | "assistant" | "system";
             /**
              * Sources
-             * @description On an assistant row: the knowledge-base runbooks that turn's prompt carried — pre-fetched, or found for the user's question about the knowledge base (`metadata.trigger`) — exactly as the live `TurnResponse.sources` returned them, `new_this_turn` included, and gated the same way for the reader making this request: an excerpt of a runbook the reader cannot open, or one with no `metadata.document_id`, is returned with empty `content`, null `confidence` and `metadata` of only `{"access": "restricted"}`. Null on a row whose prompt carried none (and on every user or system row).
+             * @description On an assistant row: the knowledge-base sections the model was given on that turn — pre-fetched, found for the user's question about the knowledge base, or cited from the assistant's own kb_qa search (`metadata.trigger`) — exactly as the live `TurnResponse.sources` returned them, `new_this_turn` included, and gated the same way for the reader making this request: an excerpt of a runbook the reader cannot open, or one with no `metadata.document_id`, is returned with empty `content`, null `confidence` and `metadata` of only `{"access": "restricted", "runbook": n}`. `n` is an integer from 1, numbered by first appearance among this row's redacted entries and derived from nothing else, never the runbook's id: entries sharing `n` are sections of one runbook. Numbers are per list, so the same `n` in two rows says nothing about whether they are one runbook. The operator break-glass transcript (`/admin/cases/{case_id}/messages`) returns the stored copy, ungated and with no `runbook` key. Null on a row whose turn listed none (and on every user or system row).
              */
             sources?: components["schemas"]["Source"][] | null;
             /**
@@ -6646,7 +6851,7 @@ export interface components {
             redis_operation_time_ms: number;
             /**
              * Storage Errors
-             * @description One entry per failure, as a fixed code and the exception's class name (`CODE: ExceptionClass`, e.g. `MESSAGE_PARSE_FAILED: ValueError`). Codes: `STORAGE_READ_FAILED` (the page could not be read or loaded: a storage error, or a stored row that could not be loaded), `MESSAGE_PARSE_FAILED` (a loaded message could not be converted to the response format). The exception's text is in the server log.
+             * @description One entry per failure, as a fixed code and the exception's class name (`CODE: ExceptionClass`, e.g. `MESSAGE_PARSE_FAILED: ValueError`). Code: `MESSAGE_PARSE_FAILED` (a stored row that could not be loaded or converted to the response format; it is skipped). A read that fails as a whole answers an error status, not an entry here. The exception's text is in the server log.
              */
             storage_errors?: string[];
         };
@@ -6960,12 +7165,12 @@ export interface components {
         };
         /**
          * ReportAvailability
-         * @description Report generation availability status for RESOLVED phase.
+         * @description Report generation availability status for a RESOLVED or CLOSED case.
          */
         ReportAvailability: {
             /**
              * Reason
-             * @description Reason for status (e.g., why recommended)
+             * @description A summary report: how it was generated, or why it was skipped. A runbook: its title
              */
             reason?: string | null;
             /**
@@ -6975,7 +7180,7 @@ export interface components {
             report_type: string;
             /**
              * Status
-             * @description Status: available | recommended | in_progress | not_applicable
+             * @description A summary report: auto_generated | skipped. A runbook: available (published) | draft
              */
             status: string;
         };
@@ -7112,7 +7317,7 @@ export interface components {
         };
         /**
          * ResolutionSummary
-         * @description Overall resolution metrics for RESOLVED phase.
+         * @description Overall resolution metrics for a RESOLVED or CLOSED case.
          */
         ResolutionSummary: {
             /**
@@ -7122,22 +7327,22 @@ export interface components {
             evidence_collected: number;
             /**
              * Hypotheses Tested
-             * @description Number of hypotheses tested
+             * @description Every hypothesis except one RETIRED with no evidence linked and no chain
              */
             hypotheses_tested: number;
             /**
              * Key Insights
-             * @description Key learnings from this investigation
+             * @description Up to five of the concluded cause's contributing factors (its co-necessary conditions); empty without a conclusion
              */
             key_insights?: string[];
             /**
              * Milestones Completed
-             * @description Count of milestones completed over the case's life. A raw count, not a fraction: milestones complete opportunistically and a case can resolve without traversing the mitigation path, so there is no fixed total to compare against.
+             * @description Count of the milestones `CaseDetail.milestones_completed` lists. A raw count, not a fraction: milestones complete opportunistically and a case can resolve without traversing the mitigation path, so there is no fixed total to compare against.
              */
             milestones_completed: number;
             /**
              * Total Duration Minutes
-             * @description Total time from case creation to resolution
+             * @description Minutes from case creation to its terminal time: a RESOLVED case's `resolved_at`, a CLOSED case's `closed_at`
              */
             total_duration_minutes: number;
         };
@@ -7203,12 +7408,12 @@ export interface components {
         };
         /**
          * RootCauseSummary
-         * @description Root cause information for RESOLVED phase.
+         * @description Root cause information for a RESOLVED or CLOSED case.
          */
         RootCauseSummary: {
             /**
              * Category
-             * @description Category: code | config | environment | network | data | hardware | external | human | other
+             * @description The category of the hypothesis `root_cause_id` names, else 'other': code | config | environment | network | data | database | hardware | security | external | human | other
              */
             category: string;
             /**
@@ -7224,12 +7429,12 @@ export interface components {
             cause_overclaim: boolean;
             /**
              * Description
-             * @description What caused the problem
+             * @description The root cause the case concluded, or 'No root cause was recorded.' when it concluded none
              */
             description: string;
             /**
              * Root Cause Id
-             * @description Root cause identifier
+             * @description When the case concluded a cause, the id of its first VALIDATED hypothesis, else of the standing hypothesis the conclusion named; otherwise 'unknown'
              */
             root_cause_id: string;
         };
@@ -7437,44 +7642,44 @@ export interface components {
         };
         /**
          * SolutionSummary
-         * @description Solution information for RESOLVED phase.
+         * @description Solution information for a RESOLVED or CLOSED case.
          */
         SolutionSummary: {
             /**
              * Applied At
              * Format: date-time
-             * @description When solution was applied
+             * @description The case's terminal time, with or without a recorded fix: a RESOLVED case's `resolved_at`, a CLOSED case's `closed_at`. Nothing records when a fix ran
              */
             applied_at: string;
             /**
              * Applied By
-             * @description Who applied the solution (user_id or 'agent')
+             * @description The case's effective driver (user_id, ADR-020 D6): nothing records who ran a fix
              */
             applied_by: string;
             /**
              * Description
-             * @description What was done to fix the problem
+             * @description The last fix the case's outcome record holds as executed, or 'No fix was recorded as executed.'. The record is read only when it was folded under the case's current state; otherwise this reads as no fix
              */
             description: string;
         };
         /**
          * SolutionVerificationData
-         * @description Solution verification details for RESOLVED phase.
+         * @description Solution verification details for a RESOLVED or CLOSED case.
          */
         SolutionVerificationData: {
             /**
              * Details
-             * @description Verification details and metrics
+             * @description "The case's outcome was not recorded." with no outcome record folded under the case's current state, or on a CLOSED case with no closure on it; on a CLOSED case whose closure is on record, the closure's statement (its label where the record holds none); on a RESOLVED case, a sentence on whether the fix was confirmed
              */
             details: string;
             /**
              * Verification Method
-             * @description How verification was done
+             * @description 'Evidence recorded in the case' when verified; else 'Not verified' on a CLOSED case whose closure is on record; else 'Not recorded', as with no outcome record folded under the case's current state
              */
             verification_method: string;
             /**
              * Verified
-             * @description Whether solution effectiveness was verified
+             * @description Whether the case's outcome record, folded under the case's current state, holds rows confirming the fix; on a CLOSED case, only when its closure is on record and the close declined that confirmed resolution (`resolution_declined`). False with no such record
              */
             verified: boolean;
         };
@@ -7727,7 +7932,7 @@ export interface components {
             parked_messages: number | null;
             /**
              * Ping Interval S
-             * @description Seconds between the SDK's connection pings. After a failed send the SDK parks every later trace until a ping succeeds or a delete replays them, so this bounds how long a parked trace waits. Null when no trace backend is configured.
+             * @description Seconds between the SDK's connection pings. After a failed send or ping the SDK parks every later trace until a ping succeeds or a delete on that worker replays them, so this bounds how long a parked trace waits. The SDK's own interval when the backend URL has no path, the form checked live; under any other form, whose ping would reach the host root, one so long the SDK in effect never pings. Null when no trace backend is configured.
              */
             ping_interval_s: number | null;
             /**
@@ -7742,7 +7947,7 @@ export interface components {
             sentry_reporting: boolean;
             /**
              * Server Connection
-             * @description The serving worker's SDK client's view of its backend: 'connected'; 'disconnected' after a failed send, while it parks traces locally; 'no_client' when that worker process has built none; 'unknown' when the SDK's internals could not be read. Other workers and replicas are not reported.
+             * @description The serving worker's SDK client's view of its backend: 'connected'; 'disconnected' after a send or a connection ping failed, while it parks traces locally; 'no_client' when that worker process has built none; 'unknown' when the SDK's internals could not be read. Other workers and replicas are not reported.
              * @enum {string}
              */
             server_connection: "connected" | "disconnected" | "no_client" | "unknown";
@@ -7780,7 +7985,7 @@ export interface components {
             progress_transparency?: components["schemas"]["ProgressTransparencyInfo"] | null;
             /**
              * Sources
-             * @description Knowledge the engine put in front of the model for this turn, as the prompt the model answered from actually carried it, after the section budget. Two origins, told apart by `metadata.trigger`. `symptom` / `root_cause`: the runbooks the KB pre-fetch admitted (the PUSH channel, governed by KB_PREFETCH_ENABLED). A pre-fetch that fires while the turn's response is applied (the case transitions, the root-cause edge) first reaches the NEXT turn's prompt, and is listed there; INQUIRY's symptom search runs before the prompt is built, so it reaches its own turn. The context stands in every prompt until a pre-fetch replaces it, so it repeats turn to turn; `new_this_turn` marks the excerpts the previous pre-fetched context did not carry. `question`: the runbooks a lookup found for the user's own question about the knowledge base on this turn — present whatever KB_PREFETCH_ENABLED says, and always `new_this_turn`. Each entry carries the matched excerpt as `content`, the retrieval score as `confidence`, and the runbook's `document_id`/`title` under `metadata` so a client can link to it. Empty when the prompt carried neither — the push disabled or nothing pre-fetched, and no question about the knowledge base. Runbooks the model fetched itself via the kb_qa tool are NOT represented: that tool returns a formatted answer string, so per-turn identity is not available at the tool boundary. The turn retrieves with the case driver's knowledge; each excerpt is checked against the requester when returned, and one of a runbook the requester cannot open (no longer shared with them, or never was), or one with no `metadata.document_id`, is returned redacted: `type` and `new_this_turn` kept, `content` empty, `confidence` null, and `metadata` of only `{"access": "restricted"}`.
+             * @description The knowledge-base sections the model was given for this turn, each listed once, under one of three origins told apart by `metadata.trigger`. `symptom` / `root_cause`: the pre-fetched sections (the PUSH channel, governed by KB_PREFETCH_ENABLED) the prompt carried after the section budget, less any a search of this turn also found. A pre-fetch that fires while the turn's response is applied (the case transitions, the root-cause edge) first reaches the NEXT turn's prompt, and is listed there; INQUIRY's symptom search runs before the prompt is built, so it reaches its own turn. The context stands in every prompt until a pre-fetch replaces it, so it repeats turn to turn; `new_this_turn` marks the excerpts the previous pre-fetched context did not carry. `question`: the sections a lookup found for the user's own question about the knowledge base on this turn — present whatever KB_PREFETCH_ENABLED says. `kb_qa`: sections the model's own kb_qa calls answered from on this turn, when the reply came from the tool loop that saw them; capped (five, two per runbook, best-scored first), never one without a document id, and never one the lookup also found, which stays `question`. Both searches' entries are always `new_this_turn`, and one that took over a pushed section carries `metadata.also_pushed`. Each entry carries the matched excerpt as `content`, the retrieval score as `confidence`, and the runbook's `document_id`/`title` under `metadata` so a client can link to it. Empty when none of the three supplied a section. The turn retrieves with the case driver's knowledge; each excerpt is checked against the requester when returned, and one of a runbook the requester cannot open (no longer shared with them, or never was), or one with no `metadata.document_id`, is returned redacted: `type` and `new_this_turn` kept, `content` empty, `confidence` null, and `metadata` of only `{"access": "restricted", "runbook": n}`. `n` is an integer from 1, numbered by first appearance among this list's redacted entries and derived from nothing else, never the runbook's id: entries sharing `n` are sections of one runbook. Numbers are per list, so the same `n` in two responses says nothing about whether they are one runbook.
              */
             sources?: components["schemas"]["Source"][];
             /** Suggested Actions */
@@ -8325,6 +8530,17 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            /** @description `x-error-code: DATABASE_UNAVAILABLE`: the database could not be reached or did not answer in time, the case read included; a retry after `Retry-After` seconds is safe (the access may already be recorded). A 503 without that code is another dependency's. */
+            503: {
+                headers: {
+                    /** @description Seconds; sent with `DATABASE_UNAVAILABLE`. */
+                    "Retry-After"?: number;
+                    /** @description DATABASE_UNAVAILABLE */
+                    "x-error-code"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     open_case_transcript_api_v1_admin_cases__case_id__messages_get: {
@@ -8352,6 +8568,15 @@ export interface operations {
                     "application/json": components["schemas"]["AdminCaseMessagesResponse"];
                 };
             };
+            /** @description The case does not exist or the operator's read scope cannot see it. Carries `x-error-code: CASE_NOT_FOUND` when the case was deleted after the existence check, and no `x-error-code` otherwise. */
+            404: {
+                headers: {
+                    /** @description Present when the case was deleted mid-read. */
+                    "x-error-code"?: "CASE_NOT_FOUND";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -8360,6 +8585,17 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description `x-error-code: DATABASE_UNAVAILABLE`: the database could not be reached or did not answer in time, the case read included; a retry after `Retry-After` seconds is safe (the access may already be recorded). A 503 without that code is another dependency's. */
+            503: {
+                headers: {
+                    /** @description Seconds; sent with `DATABASE_UNAVAILABLE`. */
+                    "Retry-After"?: number;
+                    /** @description DATABASE_UNAVAILABLE */
+                    "x-error-code"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -9688,6 +9924,17 @@ export interface operations {
                     "application/json": components["schemas"]["CaseSummary"];
                 };
             };
+            /** @description Conflict; no case was created by this request. Told apart by `x-error-code`: `IDEMPOTENCY_KEY_REUSE` (the `Idempotency-Key` was used for a different request body: use a new key); `IDEMPOTENCY_REQUEST_IN_PROGRESS` (a request with this key is still being processed: wait, then reload; it may already have gone through). */
+            409: {
+                headers: {
+                    /** @description Seconds, on `IDEMPOTENCY_REQUEST_IN_PROGRESS` only: how long to wait before reloading or retrying with the same key, which waits again for the first request's answer. */
+                    "Retry-After"?: number;
+                    /** @description Which conflict. */
+                    "x-error-code"?: "IDEMPOTENCY_KEY_REUSE" | "IDEMPOTENCY_REQUEST_IN_PROGRESS";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -9888,11 +10135,11 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description `x-error-code: CASE_TERMINAL`: the case is resolved or closed and read-only. */
+            /** @description `x-error-code: CASE_TERMINAL`: the case is resolved or closed and read-only. `CASE_VERSION_CONFLICT`: the case kept changing; reload and retry. Nothing was written. A description edit that finds the case terminal, or a lost race, after the case was read answers the shared conflict body (`error`, `detail`, `status_code`, `resource_type`, `resource_id`, `conflict_reason`: `already_closed` or `concurrent_update`); the turn route's `x-expected-version` and `x-actual-version` are not sent. */
             409: {
                 headers: {
                     /** @description Which conflict. */
-                    "x-error-code"?: "CASE_TERMINAL";
+                    "x-error-code"?: "CASE_TERMINAL" | "CASE_VERSION_CONFLICT";
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -9928,7 +10175,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description `CASE_WORK_IN_PROGRESS`: a turn on the case, or work one started, is still running, or another delete of it is. Nothing was cleared; retry after `Retry-After` seconds. */
+            /** @description `CASE_WORK_IN_PROGRESS`: a turn on the case, or work one started, or a title generation on the case is still running, or another delete of it is. Nothing was cleared; retry after `Retry-After` seconds. */
             409: {
                 headers: {
                     /** @description Seconds until the work's current lease lapses unless renewed: the work may run longer, and a retry may be refused again. */
@@ -10044,11 +10291,11 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description `x-error-code: CASE_TERMINAL`: the case is already resolved or closed. Unlabelled, with `conflict_reason: concurrent_update`: the case changed while closing; reload and retry. */
+            /** @description `x-error-code: CASE_TERMINAL`: the case is already resolved or closed. `CASE_VERSION_CONFLICT` (with `conflict_reason: concurrent_update`): the case changed while closing; reload and retry. */
             409: {
                 headers: {
-                    /** @description Which conflict; absent for a concurrent update. */
-                    "x-error-code"?: "CASE_TERMINAL";
+                    /** @description Which conflict. */
+                    "x-error-code"?: "CASE_TERMINAL" | "CASE_VERSION_CONFLICT";
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -10425,7 +10672,10 @@ export interface operations {
     reclassify_evidence_api_v1_cases__case_id__evidence__evidence_id__classification_patch: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional. An opaque id of the person a Slack service account asks for, 16-64 of `A-Za-z0-9_-`. It orders worker admission within the account only and grants nothing; from any other account, or malformed, it is ignored. */
+                "X-FaultMaven-Requester"?: string | null;
+            };
             path: {
                 case_id: string;
                 evidence_id: string;
@@ -10522,6 +10772,17 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description Unavailable; the conversation could not be read, and a retry after `Retry-After` seconds is safe. Told apart by `x-error-code`: `DATABASE_UNAVAILABLE` (the database could not be reached or did not answer in time); `REVOCATION_STATE_UNKNOWN` (the authentication every route requires could not read the token revocation store). A 503 with neither header is an unlabelled one: a service the route depends on is not available. */
+            503: {
+                headers: {
+                    /** @description Seconds; sent with `DATABASE_UNAVAILABLE` and `REVOCATION_STATE_UNKNOWN`, never with an unlabelled 503. */
+                    "Retry-After"?: number;
+                    /** @description Which dependency was unavailable. */
+                    "x-error-code"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -10868,6 +11129,17 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Conflict; nothing was generated or written. Told apart by `x-error-code`: `CASE_DELETE_IN_PROGRESS` (the case is being deleted: reload the case); `IDEMPOTENCY_KEY_REUSE` (the `Idempotency-Key` was used for a different request body: use a new key); `IDEMPOTENCY_REQUEST_IN_PROGRESS` (a request with this key is still being processed: wait, then reload; it may already have gone through). */
+            409: {
+                headers: {
+                    /** @description Seconds, on `IDEMPOTENCY_REQUEST_IN_PROGRESS` only: how long to wait before reloading or retrying with the same key, which waits again for the first request's answer. */
+                    "Retry-After"?: number;
+                    /** @description Which conflict. */
+                    "x-error-code"?: "CASE_DELETE_IN_PROGRESS" | "IDEMPOTENCY_KEY_REUSE" | "IDEMPOTENCY_REQUEST_IN_PROGRESS";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -10885,6 +11157,8 @@ export interface operations {
             header?: {
                 /** @description Optional. Identifies this turn across retries: a retry under the same key returns the committed turn instead of running it again. Stable per turn (the client's message id), new for every new turn. */
                 "Idempotency-Key"?: string | null;
+                /** @description Optional. An opaque id of the person a Slack service account asks for, 16-64 of `A-Za-z0-9_-`. It orders worker admission within the account only and grants nothing; from any other account, or malformed, it is ignored. */
+                "X-FaultMaven-Requester"?: string | null;
             };
             path: {
                 case_id: string;
@@ -10946,10 +11220,19 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
-            /** @description Unavailable; nothing of the turn committed, and a retry after `Retry-After` seconds is safe. Told apart by `x-error-code`: `DATABASE_UNAVAILABLE` (the database did not answer while the turn was being prepared); `TENANT_TURN_CAP_UNAVAILABLE` (the usage allowance could not be checked); `LLM_OVER_CAPACITY`, `LLM_PROVIDER_UNAVAILABLE` and `LLM_INVALID_RESPONSE` (the AI provider could not answer usably); `REVOCATION_STATE_UNKNOWN` (the authentication every route requires could not read the token revocation store). */
+            /** @description `TURN_OUTCOME_UNKNOWN`: the turn may have committed. Its commit failed without the database saying it rolled back (it stopped answering during it, or the connection was lost), or answering it failed after the commit. Retry with the same `Idempotency-Key`: a committed turn is answered from its receipt, one that did not commit runs. Without a key, reload the case before sending the turn again. No `Retry-After` is sent. Any other `x-error-code` on a 500 means nothing of the turn committed. A 500 with no `x-error-code` failed outside the route (after it answered, or before it ran) and says nothing about the turn: treat it as `TURN_OUTCOME_UNKNOWN`. */
+            500: {
+                headers: {
+                    /** @description `TURN_OUTCOME_UNKNOWN` when the turn may have committed; any other code means nothing committed; absent, the 500 says nothing about the turn. */
+                    "x-error-code"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unavailable; nothing of the turn committed, and a retry after `Retry-After` seconds is safe. Told apart by `x-error-code`: `DATABASE_UNAVAILABLE` (the database could not be reached or did not answer while the turn was being prepared or before its commit); `TENANT_TURN_CAP_UNAVAILABLE` (the usage allowance could not be checked); `LLM_OVER_CAPACITY`, `LLM_PROVIDER_UNAVAILABLE` and `LLM_INVALID_RESPONSE` (the AI provider could not answer usably); `REVOCATION_STATE_UNKNOWN` (the authentication every route requires could not read the token revocation store). A 503 with neither header is an unlabelled one: a service the route depends on is not available. */
             503: {
                 headers: {
-                    /** @description Seconds; sent with every 503 this route answers. */
+                    /** @description Seconds; sent with every labelled 503 above, never with an unlabelled one. */
                     "Retry-After"?: number;
                     /** @description Which dependency was unavailable. */
                     "x-error-code"?: string;
@@ -11289,14 +11572,46 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description Validation Error */
+            /** @description With `reason`, the runbook check stopped for the document alone, and nothing was saved: `validation_timeout` (it took too long to check), `validation_output_too_large` (too many problems to list) or `validation_too_large` (too large to check). Split it into smaller runbooks. Any other 422 carries `detail` alone. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        /** Detail */
+                        detail: string;
+                    } | {
+                        /** Detail */
+                        detail: string;
+                        /** Error */
+                        error: string;
+                        /** Errors */
+                        errors: string[];
+                        /** Help */
+                        help: string;
+                        /** Message */
+                        message: string;
+                        /**
+                         * Reason
+                         * @enum {string}
+                         */
+                        reason: "validation_timeout" | "validation_output_too_large" | "validation_too_large";
+                        /** Warnings */
+                        warnings: string[];
+                    };
                 };
+            };
+            /** @description Nothing was saved. `x-error-code: RUNBOOK_VALIDATION_BUSY`: no runbook check was free within its wait; `RUNBOOK_VALIDATION_UNAVAILABLE`: the check could not run. Retry after `Retry-After` seconds. */
+            503: {
+                headers: {
+                    /** @description Seconds, with RUNBOOK_VALIDATION_BUSY or RUNBOOK_VALIDATION_UNAVAILABLE. */
+                    "Retry-After"?: number;
+                    /** @description RUNBOOK_VALIDATION_BUSY or RUNBOOK_VALIDATION_UNAVAILABLE, when sent. */
+                    "x-error-code"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -11325,14 +11640,46 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description Validation Error */
+            /** @description With `reason`, the runbook check stopped for the document alone, and nothing was saved: `validation_timeout` (it took too long to check), `validation_output_too_large` (too many problems to list) or `validation_too_large` (too large to check). Split it into smaller runbooks. Any other 422 carries `detail` alone. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        /** Detail */
+                        detail: string;
+                    } | {
+                        /** Detail */
+                        detail: string;
+                        /** Error */
+                        error: string;
+                        /** Errors */
+                        errors: string[];
+                        /** Help */
+                        help: string;
+                        /** Message */
+                        message: string;
+                        /**
+                         * Reason
+                         * @enum {string}
+                         */
+                        reason: "validation_timeout" | "validation_output_too_large" | "validation_too_large";
+                        /** Warnings */
+                        warnings: string[];
+                    };
                 };
+            };
+            /** @description Nothing was saved. `x-error-code: RUNBOOK_VALIDATION_BUSY`: no runbook check was free within its wait; `RUNBOOK_VALIDATION_UNAVAILABLE`: the check could not run. Retry after `Retry-After` seconds. */
+            503: {
+                headers: {
+                    /** @description Seconds, with RUNBOOK_VALIDATION_BUSY or RUNBOOK_VALIDATION_UNAVAILABLE. */
+                    "Retry-After"?: number;
+                    /** @description RUNBOOK_VALIDATION_BUSY or RUNBOOK_VALIDATION_UNAVAILABLE, when sent. */
+                    "x-error-code"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -11396,21 +11743,42 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Validation Error */
+            /** @description With `reason`, the runbook check stopped for the document alone, and nothing was saved: `validation_timeout` (it took too long to check), `validation_output_too_large` (too many problems to list) or `validation_too_large` (too large to check). Split it into smaller runbooks. Any other 422 carries `detail` alone. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        /** Detail */
+                        detail: string;
+                    } | {
+                        /** Detail */
+                        detail: string;
+                        /** Error */
+                        error: string;
+                        /** Errors */
+                        errors: string[];
+                        /** Help */
+                        help: string;
+                        /** Message */
+                        message: string;
+                        /**
+                         * Reason
+                         * @enum {string}
+                         */
+                        reason: "validation_timeout" | "validation_output_too_large" | "validation_too_large";
+                        /** Warnings */
+                        warnings: string[];
+                    };
                 };
             };
-            /** @description Unavailable; nothing was saved. `x-error-code: KNOWLEDGE_INDEXING_BUSY`: within the request window there is no room for this document because other indexing is queued on this server, the indexing model is loading, or an encode is stuck past its time bound; retry after `Retry-After` seconds. */
+            /** @description Unavailable; nothing was saved. `x-error-code: KNOWLEDGE_INDEXING_BUSY`: within the request window there is no room for this document because other indexing is queued on this server, or an encode is stuck past its time bound; retry after `Retry-After` seconds. `KNOWLEDGE_EMBEDDER_UNAVAILABLE` or `KNOWLEDGE_EMBEDDER_TIMEOUT`: preparing the document for search failed or timed out; on upload and draft verify the detail tells the user whether to retry or split the document. Nothing was saved. `x-error-code: RUNBOOK_VALIDATION_BUSY`: no runbook check was free within its wait; `RUNBOOK_VALIDATION_UNAVAILABLE`: the check could not run. Retry after `Retry-After` seconds. */
             503: {
                 headers: {
-                    /** @description Seconds, with KNOWLEDGE_INDEXING_BUSY. */
+                    /** @description Seconds, with KNOWLEDGE_INDEXING_BUSY. Seconds, with RUNBOOK_VALIDATION_BUSY or RUNBOOK_VALIDATION_UNAVAILABLE. */
                     "Retry-After"?: number;
-                    /** @description KNOWLEDGE_INDEXING_BUSY, when sent. */
+                    /** @description KNOWLEDGE_INDEXING_BUSY, KNOWLEDGE_EMBEDDER_UNAVAILABLE or KNOWLEDGE_EMBEDDER_TIMEOUT, when sent. RUNBOOK_VALIDATION_BUSY or RUNBOOK_VALIDATION_UNAVAILABLE, when sent. */
                     "x-error-code"?: string;
                     [name: string]: unknown;
                 };
@@ -11434,7 +11802,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The conversion job and its drafts. A retry under the same `Idempotency-Key` is answered with the same body, and carries `X-Idempotency-Replayed: true`. */
+            /** @description The conversion job and its drafts. A retry under the same `Idempotency-Key` is answered with the job as `GET /knowledge/conversions/{conversion_id}` returns it now: drafts as edited or verified since, discarded drafts left out, in that read's order (unsorted), and carries `X-Idempotency-Replayed: true`. */
             201: {
                 headers: {
                     /** @description `true` when this response replays a request that already published under this `Idempotency-Key`; absent otherwise. */
@@ -11445,7 +11813,7 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description Conflict. Told apart by `x-error-code`: `KB_REQUEST_IN_PROGRESS` (a request with this `Idempotency-Key` is still running: retry with the same key after `Retry-After` seconds; it may still be running then); `IDEMPOTENCY_KEY_REUSE` (the key was used for a different file or different fields). `IDEMPOTENCY_REPLAY_UNAVAILABLE` (the conversion committed, and its stored response no longer validates: reload your conversions). Without `x-error-code`, `conflict_reason: duplicate_runbook_id`: a live draft already holds a runbook id this conversion minted. */
+            /** @description Conflict. Told apart by `x-error-code`: `KB_REQUEST_IN_PROGRESS` (a request with this `Idempotency-Key` is still running: retry with the same key after `Retry-After` seconds; it may still be running then); `IDEMPOTENCY_KEY_REUSE` (the key was used for a different file or different fields). `IDEMPOTENCY_REPLAY_UNAVAILABLE` (the conversion committed and can no longer be read: reload your conversions). Without `x-error-code`, `conflict_reason: duplicate_runbook_id`: a live draft already holds a runbook id this conversion minted. */
             409: {
                 headers: {
                     /** @description Seconds, on `KB_REQUEST_IN_PROGRESS` only: when the running request's claim lapses unless it is renewed. */
@@ -11555,21 +11923,42 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Validation Error */
+            /** @description With `reason`, the runbook check stopped for the document alone, and nothing was saved: `validation_timeout` (it took too long to check), `validation_output_too_large` (too many problems to list) or `validation_too_large` (too large to check). Split it into smaller runbooks. Any other 422 carries `detail` alone. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        /** Detail */
+                        detail: string;
+                    } | {
+                        /** Detail */
+                        detail: string;
+                        /** Error */
+                        error: string;
+                        /** Errors */
+                        errors: string[];
+                        /** Help */
+                        help: string;
+                        /** Message */
+                        message: string;
+                        /**
+                         * Reason
+                         * @enum {string}
+                         */
+                        reason: "validation_timeout" | "validation_output_too_large" | "validation_too_large";
+                        /** Warnings */
+                        warnings: string[];
+                    };
                 };
             };
-            /** @description Unavailable; nothing was saved. `x-error-code: KNOWLEDGE_INDEXING_BUSY`: within the request window there is no room for this document because other indexing is queued on this server, the indexing model is loading, or an encode is stuck past its time bound; retry after `Retry-After` seconds. */
+            /** @description Unavailable; nothing was saved. `x-error-code: KNOWLEDGE_INDEXING_BUSY`: within the request window there is no room for this document because other indexing is queued on this server, or an encode is stuck past its time bound; retry after `Retry-After` seconds. `KNOWLEDGE_EMBEDDER_UNAVAILABLE` or `KNOWLEDGE_EMBEDDER_TIMEOUT`: preparing the document for search failed or timed out; on upload and draft verify the detail tells the user whether to retry or split the document. Nothing was saved. `x-error-code: RUNBOOK_VALIDATION_BUSY`: no runbook check was free within its wait; `RUNBOOK_VALIDATION_UNAVAILABLE`: the check could not run. Retry after `Retry-After` seconds. */
             503: {
                 headers: {
-                    /** @description Seconds, with KNOWLEDGE_INDEXING_BUSY. */
+                    /** @description Seconds, with KNOWLEDGE_INDEXING_BUSY. Seconds, with RUNBOOK_VALIDATION_BUSY or RUNBOOK_VALIDATION_UNAVAILABLE. */
                     "Retry-After"?: number;
-                    /** @description KNOWLEDGE_INDEXING_BUSY, when sent. */
+                    /** @description KNOWLEDGE_INDEXING_BUSY, KNOWLEDGE_EMBEDDER_UNAVAILABLE or KNOWLEDGE_EMBEDDER_TIMEOUT, when sent. RUNBOOK_VALIDATION_BUSY or RUNBOOK_VALIDATION_UNAVAILABLE, when sent. */
                     "x-error-code"?: string;
                     [name: string]: unknown;
                 };
@@ -11752,19 +12141,42 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Refused; nothing was saved. The new `content` holds a credential or a destructive command, or is longer than a draft may be (100,000 characters). Or the body did not bind. */
+            /** @description Refused; nothing was saved. The new `content` holds a credential or a destructive command, or is longer than a draft may be (100,000 characters). Or the body did not bind. With `reason`, the runbook check stopped for the document alone, and nothing was saved: `validation_timeout` (it took too long to check), `validation_output_too_large` (too many problems to list) or `validation_too_large` (too large to check). Split it into smaller runbooks. Any other 422 carries `detail` alone. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        /** Detail */
+                        detail: string;
+                    } | {
+                        /** Detail */
+                        detail: string;
+                        /** Error */
+                        error: string;
+                        /** Errors */
+                        errors: string[];
+                        /** Help */
+                        help: string;
+                        /** Message */
+                        message: string;
+                        /**
+                         * Reason
+                         * @enum {string}
+                         */
+                        reason: "validation_timeout" | "validation_output_too_large" | "validation_too_large";
+                        /** Warnings */
+                        warnings: string[];
+                    };
+                };
             };
-            /** @description Unavailable; nothing was saved. `x-error-code: KNOWLEDGE_INDEXING_BUSY`: within the request window there is no room for this document because other indexing is queued on this server, the indexing model is loading, or an encode is stuck past its time bound; retry after `Retry-After` seconds. */
+            /** @description Unavailable; nothing was saved. `x-error-code: KNOWLEDGE_INDEXING_BUSY`: within the request window there is no room for this document because other indexing is queued on this server, or an encode is stuck past its time bound; retry after `Retry-After` seconds. `KNOWLEDGE_EMBEDDER_UNAVAILABLE` or `KNOWLEDGE_EMBEDDER_TIMEOUT`: preparing the document for search failed or timed out; on upload and draft verify the detail tells the user whether to retry or split the document. Nothing was saved. `x-error-code: RUNBOOK_VALIDATION_BUSY`: no runbook check was free within its wait; `RUNBOOK_VALIDATION_UNAVAILABLE`: the check could not run. Retry after `Retry-After` seconds. */
             503: {
                 headers: {
-                    /** @description Seconds, with KNOWLEDGE_INDEXING_BUSY. */
+                    /** @description Seconds, with KNOWLEDGE_INDEXING_BUSY. Seconds, with RUNBOOK_VALIDATION_BUSY or RUNBOOK_VALIDATION_UNAVAILABLE. */
                     "Retry-After"?: number;
-                    /** @description KNOWLEDGE_INDEXING_BUSY, when sent. */
+                    /** @description KNOWLEDGE_INDEXING_BUSY, KNOWLEDGE_EMBEDDER_UNAVAILABLE or KNOWLEDGE_EMBEDDER_TIMEOUT, when sent. RUNBOOK_VALIDATION_BUSY or RUNBOOK_VALIDATION_UNAVAILABLE, when sent. */
                     "x-error-code"?: string;
                     [name: string]: unknown;
                 };
@@ -11916,14 +12328,46 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description Validation Error */
+            /** @description With `reason`, the runbook check stopped for the document alone, and nothing was saved: `validation_timeout` (it took too long to check), `validation_output_too_large` (too many problems to list) or `validation_too_large` (too large to check). Split it into smaller runbooks. Any other 422 carries `detail` alone. */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["HTTPValidationError"] | {
+                        /** Detail */
+                        detail: string;
+                    } | {
+                        /** Detail */
+                        detail: string;
+                        /** Error */
+                        error: string;
+                        /** Errors */
+                        errors: string[];
+                        /** Help */
+                        help: string;
+                        /** Message */
+                        message: string;
+                        /**
+                         * Reason
+                         * @enum {string}
+                         */
+                        reason: "validation_timeout" | "validation_output_too_large" | "validation_too_large";
+                        /** Warnings */
+                        warnings: string[];
+                    };
                 };
+            };
+            /** @description Nothing was saved. `x-error-code: RUNBOOK_VALIDATION_BUSY`: no runbook check was free within its wait; `RUNBOOK_VALIDATION_UNAVAILABLE`: the check could not run. Retry after `Retry-After` seconds. */
+            503: {
+                headers: {
+                    /** @description Seconds, with RUNBOOK_VALIDATION_BUSY or RUNBOOK_VALIDATION_UNAVAILABLE. */
+                    "Retry-After"?: number;
+                    /** @description RUNBOOK_VALIDATION_BUSY or RUNBOOK_VALIDATION_UNAVAILABLE, when sent. */
+                    "x-error-code"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -11944,6 +12388,17 @@ export interface operations {
                 content: {
                     "application/json": unknown;
                 };
+            };
+            /** @description Nothing was saved. `x-error-code: RUNBOOK_VALIDATION_BUSY`: no runbook check was free within its wait; `RUNBOOK_VALIDATION_UNAVAILABLE`: the check could not run. Retry after `Retry-After` seconds. */
+            503: {
+                headers: {
+                    /** @description Seconds, with RUNBOOK_VALIDATION_BUSY or RUNBOOK_VALIDATION_UNAVAILABLE. */
+                    "Retry-After"?: number;
+                    /** @description RUNBOOK_VALIDATION_BUSY or RUNBOOK_VALIDATION_UNAVAILABLE, when sent. */
+                    "x-error-code"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -12603,7 +13058,7 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
-            /** @description The session kept changing under this write; nothing was written. Or the session service or store is unavailable. */
+            /** @description One of three causes, told apart by `detail`: the session kept changing under this write, nothing written (`Retry-After: 1`); the session store could not answer (`Session store temporarily unavailable`, `Retry-After: 5`); or no session service or store is configured (`Session service unavailable`, no `Retry-After`). */
             503: {
                 headers: {
                     [name: string]: unknown;
