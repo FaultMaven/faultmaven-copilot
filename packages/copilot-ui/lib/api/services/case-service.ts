@@ -1,6 +1,6 @@
 import { getApiTransport } from '../transport';
 import type { components, operations } from "../../../types/api.generated";
-import { ClosureReason, Message, UserCase, UserCaseState } from "../../../types/case";
+import { Message, UserCase, UserCaseState } from "../../../types/case";
 import contractVocabularies from "../../../types/contract-vocabularies.json";
 import { authenticatedFetchWithRetry, prepareBody } from "../client";
 import { createLogger } from "../../utils/logger";
@@ -101,37 +101,6 @@ export const STAGE_DISPLAY_INFO: Record<string, { label: string; pillClass: stri
   },
 };
 
-/**
- * Closure reason display info — the single source of truth for closure-reason
- * display across the extension (CLOSED status pill, CaseDetails closure row, and
- * the ResolutionActionsCard compact banner via `shortLabel`).
- *
- * Keyed on the contract's `ClosureReason` enum, so a reason the pinned contract
- * publishes with no entry here, or an entry for a reason it does not publish,
- * fails `tsc`. `label` is the full
- * descriptive form; `shortLabel` is the compact form for contexts already
- * prefixed with "Closed". The labels are client copy; what each reason MEANS is
- * not, and is not restated here (see `closureDisplayFor`). The 'other' fallback
- * is a defensive default: every consumer renders it for an unrecognized reason,
- * and HeaderSummary also for a null or empty one, where CaseDetails and
- * ResolutionActionsCard show no closure label.
- */
-export type ClosureDisplay = { label: string; shortLabel: string; description: string };
-export type ClosureLabels = Omit<ClosureDisplay, 'description'>;
-
-export const CLOSURE_DISPLAY_INFO: Record<ClosureReason | 'other', ClosureLabels> = {
-  inquiry_only: { label: 'Inquiry Only', shortLabel: 'Inquiry Only' },
-  solution_deferred: { label: 'Fix deferred', shortLabel: 'Fix Deferred' },
-  closed_rca_infeasible: { label: 'Root cause unreachable', shortLabel: 'Cause Unreachable' },
-  mitigation_sufficient: { label: 'Mitigation applied', shortLabel: 'Mitigated' },
-  closed_restatement_held: { label: 'Cause not stated distinctly', shortLabel: 'Not Distinct' },
-  closed_insufficient_evidence: { label: 'Insufficient evidence', shortLabel: 'Insufficient Evidence' },
-  closed_false_alarm: { label: 'False alarm', shortLabel: 'False Alarm' },
-  resolution_declined: { label: 'Fix confirmed', shortLabel: 'Fix Confirmed' },
-  // Defensive fallback used when closure_reason is null/unrecognized.
-  other: { label: 'Other', shortLabel: 'Closed' },
-};
-
 // Each reason's meaning as the pinned contract publishes it, rendered verbatim:
 // `types/contract-vocabularies.json`, vendored by `pnpm generate:api-types`.
 // A Map, so a prototype key such as `constructor` has no meaning.
@@ -139,30 +108,15 @@ const CLOSURE_MEANINGS = new Map<string, string>(
   contractVocabularies.ClosureReason.map(({ value, meaning }) => [value, meaning]),
 );
 
-// No published meaning covers a reason this build does not know, so the
-// fallback's description is client copy.
-const UNKNOWN_CLOSURE: ClosureDisplay = { ...CLOSURE_DISPLAY_INFO.other, description: 'Case closed.' };
-
 /**
- * Resolve a closure reason to something renderable — never undefined: the
- * client's labels and the contract's published meaning.
+ * A closure reason's published meaning, or undefined for a reason the pinned
+ * contract does not publish (one newer than the pin, or a retired one).
  *
- * Every consumer needs the same degrade-to-`other` behaviour, and hand-rolling
- * it three times is what let one of them drift: CaseDetails required a map hit
- * and so dropped its Closure row entirely for a reason the build did not know,
- * while ResolutionActionsCard and HeaderSummary fell back. That row is shown
- * only when the closure summary was SKIPPED, i.e. when it is the user's only
- * signal of why the case closed.
- *
- * An unknown reason is not hypothetical: a case can still carry a value retired
- * from the backend vocabulary, and the backend can add a reason newer than this
- * client's contract pin.
+ * The labels are not here: every closure label is the server's
+ * (`UserCase.outcome.closure`, #2615), and `reason` is only this lookup's key.
  */
-export function closureDisplayFor(reason: string | null | undefined): ClosureDisplay {
-  const meaning = reason == null ? undefined : CLOSURE_MEANINGS.get(reason);
-  // Indexed only for a published reason, so never through to `Object`.
-  const labels = meaning === undefined ? undefined : CLOSURE_DISPLAY_INFO[reason as ClosureReason];
-  return labels && meaning !== undefined ? { ...labels, description: meaning } : UNKNOWN_CLOSURE;
+export function closureMeaningFor(reason: string | null | undefined): string | undefined {
+  return reason == null ? undefined : CLOSURE_MEANINGS.get(reason);
 }
 
 /**
@@ -337,7 +291,10 @@ function toUserCase(row: unknown): UserCase {
     closed_at: c.closed_at ?? null,  // Terminal state timestamp per commit b434152a
     // Only the single-case read carries it (14.15.0); a list row says nothing,
     // so it gets no key rather than a `false` it was never told.
-    ...('deleting' in c ? { deleting: c.deleting === true } : {})
+    ...('deleting' in c ? { deleting: c.deleting === true } : {}),
+    // Every `CaseDetail` carries it (16.8.0); a `CaseSummary` row gets no key,
+    // so a merge of one keeps the outcome already held.
+    ...('outcome' in c ? { outcome: c.outcome ?? null } : {})
   };
 }
 

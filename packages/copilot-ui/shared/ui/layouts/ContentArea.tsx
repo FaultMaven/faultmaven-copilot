@@ -198,9 +198,11 @@ const arePropsEqual = (prevProps: ContentAreaProps, nextProps: ContentAreaProps)
   // Re-render on failed operations changes
   if (prevProps.failedOperations.length !== nextProps.failedOperations.length) return false;
 
-  // Re-render on active case object changes (case_id or status)
+  // Re-render on active case object changes (case_id, status, or the outcome
+  // record, which can land after the status change and holds the closure labels)
   if (prevProps.activeCase?.case_id !== nextProps.activeCase?.case_id) return false;
   if (prevProps.activeCase?.state !== nextProps.activeCase?.state) return false;
+  if (prevProps.activeCase?.outcome !== nextProps.activeCase?.outcome) return false;
 
   // Ignore function reference changes (callbacks are stable from parent)
   return true;

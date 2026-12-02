@@ -27,7 +27,7 @@
   },
   "package": {
     "fileCount": 125,
-    "sha256": "edf97716112a5944b53f19617bdac7c486f164f80e390bbacea6c4438ab8b3a7"
+    "sha256": "5a9f44f591e6de74ae2fd7bac6baa0583bbab5b763771126f66cf718aaf6c0c1"
   },
   "iconSources": {
     "fileCount": 8,
@@ -120,7 +120,7 @@
     "assets/jetbrains-mono-vietnamese-500-normal-DNRqzVM1.woff": "6b14186bc983291a126aa8d6d9c3044415c968262279eecbb9bb194f1daf7800",
     "assets/jetbrains-mono-vietnamese-600-normal-OWROknRo.woff": "1e3421e0f17174374ea4b6103d2f0118cf914c36004ca10cd4b092b8390ee6ed",
     "assets/sidepanel_manual-DY09GgKC.css": "a2289e0121955cab64788c75782a59832df2c2f58e5d33143a1777e657477b03",
-    "background.js": "72b67c7f28d6255071540ecb528a441954afbd0700b228440ceaa7021d34d26a",
+    "background.js": "0b63c6f45d156511b2d55bf6984a4ebeba42ea258620ec39d869ca6afdce1efe",
     "chunks/abnfDiagram-WEYOIA3C-C7T7CaTs.js": "ec909540e9c582668792f0bb962a9faabe6d313c2620a5e61ef5c0f4283d3201",
     "chunks/arc-D4CcMakU.js": "f9764cc6965a2d34e5d4e4abecae3e5c5d8eb0169338c21b96f1724fbf61473d",
     "chunks/architectureDiagram-ZHVYKT53-D2wdZnHE.js": "1d7cd17bea27e75a06fa4eabd3b7b1c77d587ff0dbaf66851cad2fe935ec4830",
@@ -175,7 +175,7 @@
     "chunks/requirementDiagram-EQYSW5RA-BwDOC1Ca.js": "06b260e28834f53f26acd1fe84bc95355c708c09d5c7f14006bc310b5ce3da11",
     "chunks/sankeyDiagram-SY24JHO5-Dfte7GOO.js": "615eb2f719ecb73db9c99f9c124fc8fedd9e2ecdb903b8c1b60b9f292787f099",
     "chunks/sequenceDiagram-BLEHNHQU-Bz7Qtv2_.js": "7d3d7e1ca1732545dec7b283fae298a454c03d43680a37ca7f5cc9bb4ba279f5",
-    "chunks/sidepanel_manual-bPoZ8qce.js": "2f2a03882ce8d864e885892d95ca6a17e15248b77f7133b593952922fc4d0e8f",
+    "chunks/sidepanel_manual-DKk2y3nA.js": "55ec10aab04554c460fb9067c8e50aa8ccb51c2704895434de21b62637ac2ba1",
     "chunks/sizeCapture-INFHLROL-BnaWAdFo.js": "cd8409a8d5904ac68dadd2dffab595eb2a943cf43f713c85aea648305a4887d9",
     "chunks/stateDiagram-v2-A6IESKWZ-DyWu25so.js": "dfed344d0ec5d887b2fa033b412b062634c14af000fc637f5523006bd3640756",
     "chunks/swimlanes-B3ENRKFQ-Bk21Bz7N.js": "d30aca50dddc8f4b51c97c4c5f0bf100e39d0f08493c20d9774486f33cb042b4",
@@ -198,6 +198,6 @@
     "icon/square-transparent.svg": "504f459953845d3846d2af4f40d7e4b745e68858fb92b62734077d82f3fce3d1",
     "manifest.json": "f8bdea3f24cd484ec5e565fc634a9e730ed936021cdce75b9dd50613f766d86a",
     "options.html": "72224be1a8ab00684330af305ec4967b6b329fefeb6a266869c0809bea381c6c",
-    "sidepanel_manual.html": "ab399456109205260798d462b190ef87b02f816582c25cd7fd3a9a617a3635ea"
+    "sidepanel_manual.html": "bbcb2daa8c924bc9e73c2f1359b8100024dbaafbf8924383b94048d254f61890"
   }
 }

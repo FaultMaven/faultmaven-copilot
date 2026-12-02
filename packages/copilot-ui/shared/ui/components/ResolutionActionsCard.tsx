@@ -8,7 +8,6 @@ import {
 } from './case-header/shared';
 import type { UserCase } from '../../../types/case';
 import type { CaseUIResponse } from '../../../types/case';
-import { closureDisplayFor } from '../../../lib/api/services/case-service';
 
 interface ResolutionActionsCardProps {
   activeCase: UserCase;
@@ -50,10 +49,9 @@ const ResolutionActionsCardComponent: React.FC<ResolutionActionsCardProps> = ({
 
   const durationMinutes = totalDurationMinutes ?? fallbackDurationMinutes;
 
-  const closureReason = activeCase.closure_reason;
-  const closureLabel = closureReason
-    ? closureDisplayFor(closureReason).shortLabel
-    : null;
+  // The server's label, verbatim (#2615); without one (no outcome record, or a
+  // core before 16.12.0), a bare "Case Closed".
+  const closureLabel = activeCase.outcome?.closure?.short_label ?? null;
 
   // Build compact stats line
   const statsParts: string[] = [];

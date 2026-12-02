@@ -37,7 +37,7 @@ import {
   isCaseResolved,
   isCaseClosed,
 } from '../../../../types/case';
-import { closureDisplayFor } from '../../../../lib/api/services/case-service';
+import { closureMeaningFor } from '../../../../lib/api/services/case-service';
 import { filesApi } from '../../../../lib/api/files-service';
 import { EvidenceDetailsModal } from './EvidenceDetailsModal';
 import {
@@ -464,19 +464,17 @@ export const CaseDetails: React.FC<CaseDetailsProps> = ({
     );
     const closureSkipped = closureSummary?.status === 'skipped';
     if (closureSkipped) {
-      const reason = activeCase?.closure_reason;
-      // Fall back to the `other` entry for a reason this build does not know,
-      // matching ResolutionActionsCard and HeaderSummary. Requiring a map hit
-      // dropped the row entirely — and per the comment above, when the closure
-      // summary was skipped this row is the user's ONLY signal of why the case
-      // closed, so an unknown reason is exactly when suppressing it costs most.
-      // A backend that adds a reason before this build ships, or a case still
-      // carrying a retired one, both land here.
-      if (reason) {
-        const info = closureDisplayFor(reason);
+      // The server's title and closing line, verbatim (#2615), then the
+      // reason's published meaning when this build's contract has one. A
+      // reason it does not know still shows the server's title. Without a
+      // title (no outcome record, or a core before 16.12.0) there is no label
+      // to show, so no row: the field the pill tests.
+      const closure = activeCase?.outcome?.closure;
+      if (closure?.title) {
+        const sentences = [closure.statement, closureMeaningFor(closure.reason)].filter(Boolean);
         closureRow = (
           <DetailRow label="Closure">
-            {info.label} — {info.description}
+            {sentences.length > 0 ? `${closure.title} — ${sentences.join(' ')}` : closure.title}
           </DetailRow>
         );
       }
