@@ -122,15 +122,36 @@ describe('a reason outside the vendored vocabulary', () => {
   });
 });
 
-describe('a closed case without the outcome record (pin 3)', () => {
+/** A `CaseSummary` row: the `outcome` key absent, not set to undefined. */
+function listRow(): UserCase {
+  const { outcome, ...row } = closedCase(serverClosure('inquiry_only'));
+  void outcome;
+  return row;
+}
+
+/** A closure from a core at 16.8.0–16.11.x: no `title` or `short_label` yet. */
+function beforeTitles(): UserCase {
+  const { title, short_label, ...closure } = serverClosure('inquiry_only');
+  void [title, short_label];
+  return closedCase(closure as Closure);
+}
+
+describe('a closed case without the server labels (pin 3)', () => {
   const cases: Array<[string, UserCase]> = [
-    ['a list row: no outcome key', closedCase(null, { outcome: undefined })],
+    ['a list row: no outcome key', listRow()],
     ['a case with no record: outcome null', closedCase(null, { outcome: null })],
     ['a record with no closure', closedCase(null)],
+    ['a closure from a core before 16.12.0: no title', beforeTitles()],
   ];
+
+  it('the list-row fixture has no outcome key', () => {
+    expect('outcome' in listRow()).toBe(false);
+  });
 
   it.each(cases)('%s shows a bare "Closed" and no label', (_name, activeCase) => {
     const { row, pill, card } = surfaces(activeCase);
+
+    expect(`${pill}${card}`).not.toContain('undefined');
 
     expect(pill).toContain('Closed');
     expect(pill).not.toContain('Closed -');

@@ -292,8 +292,8 @@ function toUserCase(row: unknown): UserCase {
     // Only the single-case read carries it (14.15.0); a list row says nothing,
     // so it gets no key rather than a `false` it was never told.
     ...('deleting' in c ? { deleting: c.deleting === true } : {}),
-    // Only the single-case read carries it (16.8.0); a list row gets no key, so
-    // a merge of one keeps the outcome already held.
+    // Every `CaseDetail` carries it (16.8.0); a `CaseSummary` row gets no key,
+    // so a merge of one keeps the outcome already held.
     ...('outcome' in c ? { outcome: c.outcome ?? null } : {})
   };
 }

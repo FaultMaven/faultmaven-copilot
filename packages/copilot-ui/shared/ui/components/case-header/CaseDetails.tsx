@@ -466,10 +466,11 @@ export const CaseDetails: React.FC<CaseDetailsProps> = ({
     if (closureSkipped) {
       // The server's title and closing line, verbatim (#2615), then the
       // reason's published meaning when this build's contract has one. A
-      // reason it does not know still shows the server's title. Without the
-      // outcome record there is no label to show, so no row.
+      // reason it does not know still shows the server's title. Without a
+      // title (no outcome record, or a core before 16.12.0) there is no label
+      // to show, so no row: the field the pill tests.
       const closure = activeCase?.outcome?.closure;
-      if (closure) {
+      if (closure?.title) {
         const sentences = [closure.statement, closureMeaningFor(closure.reason)].filter(Boolean);
         closureRow = (
           <DetailRow label="Closure">

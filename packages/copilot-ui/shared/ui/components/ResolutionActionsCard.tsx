@@ -49,8 +49,8 @@ const ResolutionActionsCardComponent: React.FC<ResolutionActionsCardProps> = ({
 
   const durationMinutes = totalDurationMinutes ?? fallbackDurationMinutes;
 
-  // The server's label, verbatim (#2615); with no outcome record on hand, a
-  // bare "Case Closed".
+  // The server's label, verbatim (#2615); without one (no outcome record, or a
+  // core before 16.12.0), a bare "Case Closed".
   const closureLabel = activeCase.outcome?.closure?.short_label ?? null;
 
   // Build compact stats line

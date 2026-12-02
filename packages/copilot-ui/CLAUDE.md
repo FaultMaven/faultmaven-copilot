@@ -476,14 +476,16 @@ verdict handling to the published values.
 status banner, not navigation: "Case Resolved" with root cause and stats, or
 "Case Closed" with the server's `outcome.closure.short_label`. Every closure
 label is the server's, read verbatim from the case's outcome record
-(`UserCase.outcome.closure`, carried only by `GET /cases/{id}`; #2615): the
+(`UserCase.outcome.closure`, #2615; every `CaseDetail` response carries
+`outcome`, which the copilot reads from `GET /cases/{id}`, and a `CaseSummary`
+row never does): the
 CLOSED pill reads "Closed - {title}", and the CaseDetails Closure row shows
 `title`, then `statement`, then the reason's published meaning
 (`closureMeaningFor`, from `types/contract-vocabularies.json`). No copilot
 source maps a closure reason to text; `reason` only branches or keys that
-meaning. Without `outcome.closure` (a list row, a core before 16.8.0, a case
-with no record) the pill reads a bare "Closed" and the card and row show no
-label.
+meaning. Without `outcome.closure.title` (a list row, a core before 16.12.0, a
+case with no record) the pill reads a bare "Closed" and the card and row show
+no label.
 **No Dashboard link**: closure and resolution summaries are rendered inline in
 the chat reply at generation time, so a card linking to the Dashboard's Report
 tab for a summary already visible above is noise. Runbooks are user-requested

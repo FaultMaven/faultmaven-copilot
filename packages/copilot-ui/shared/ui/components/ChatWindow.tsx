@@ -570,6 +570,8 @@ export const ChatWindow = memo(ChatWindowComponent, (prevProps, nextProps) => {
     prevProps.activeCase?.state === nextProps.activeCase?.state &&
     prevProps.activeCase?.closure_reason === nextProps.activeCase?.closure_reason &&
     prevProps.activeCase?.closed_at === nextProps.activeCase?.closed_at &&
+    // The closure labels' one source; it can land after the state change.
+    prevProps.activeCase?.outcome === nextProps.activeCase?.outcome &&
     prevProps.loading === nextProps.loading &&
     prevProps.sessionId === nextProps.sessionId &&
     prevProps.isNewUnsavedChat === nextProps.isNewUnsavedChat &&

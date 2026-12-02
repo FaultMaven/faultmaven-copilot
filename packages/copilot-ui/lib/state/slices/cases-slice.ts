@@ -681,27 +681,30 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
         await caseCacheManager.invalidateCache();
         if (isTerminal) {
           // The case read carries the outcome record the closed surfaces render
-          // (#2615), which a list row lacks; the list row is the fallback.
-          const read = await getCase(transitionedCaseId).catch((error: unknown) => {
-            log.debug('Post-transition case read failed; using the list row', error);
-            return null;
-          });
-          const cases = read ? [read] : await getUserCases({ limit: DEFAULT_CASE_LIST_LIMIT, offset: 0 });
-          // A logout during the refetch must not re-hydrate an activeCase for the
-          // ended session. The set() below is also guarded on case_id identity,
-          // but the epoch check stops it before a purge is undone.
-          if (epoch !== getEpoch()) {
+          // (#2615), which a list row lacks. `readCaseBack` resolves an
+          // optimistic id, merges the row into the open case under its guards,
+          // and handles a gone, deleting or handed-back case. The list row is
+          // the fallback only when nothing was read.
+          // A logout during either read must not issue the next one, nor
+          // re-hydrate an activeCase for the ended session.
+          const sessionChanged = () => {
+            if (epoch === getEpoch()) return false;
             log.info('Session changed during reconcile — discarding active-case refresh', { transitionedCaseId });
-            return;
-          }
-          const fresh = cases.find(c => c.case_id === transitionedCaseId);
-          if (fresh) {
-            set((state) => {
-              if (state.activeCase && state.activeCase.case_id === fresh.case_id) {
-                return { activeCase: { ...state.activeCase, ...fresh } };
-              }
-              return {};
-            });
+            return true;
+          };
+          const read = await get().readCaseBack(transitionedCaseId);
+          if (sessionChanged()) return;
+          if (read.kind === 'unread') {
+            const cases = await getUserCases({ limit: DEFAULT_CASE_LIST_LIMIT, offset: 0 });
+            if (sessionChanged()) return;
+            const realId = idMappingManager.getRealId(transitionedCaseId) ?? transitionedCaseId;
+            const fresh = cases.find(c => c.case_id === transitionedCaseId || c.case_id === realId);
+            if (fresh) {
+              set((state) => {
+                if (state.activeCase?.case_id !== transitionedCaseId) return {};
+                return { activeCase: { ...state.activeCase, ...fresh, case_id: transitionedCaseId } };
+              });
+            }
           }
         }
         get().triggerRefreshSessions();
