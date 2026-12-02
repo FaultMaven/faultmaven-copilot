@@ -259,15 +259,6 @@ export interface CreateCaseRequest {
   initial_message?: string;
 }
 
-export interface CaseUpdateRequest {
-  title?: string;
-  description?: string;
-  status?: string;
-  priority?: 'low' | 'medium' | 'high' | 'critical';
-  closure_reason?: string; // Required when transitioning to terminal state per commit b434152a
-  closed_at?: string; // Auto-set by backend when reaching terminal state per commit b434152a
-}
-
 export interface Message {
   message_id: string;
   // The backend CHECK constraint is role IN ('user', 'assistant', 'system');

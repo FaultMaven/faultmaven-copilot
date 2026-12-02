@@ -12,7 +12,6 @@ import { isRetryableError } from "../../utils/retry";
 import { AuthenticationError, CaseNotFoundError, CredentialUnavailableError, isUnlabelledNotFound, SessionExpiredError, SessionSwitchedError } from "../../errors/types";
 import {
   APIError,
-  CaseUpdateRequest,
   CreateCaseRequest,
   TitleResponse,
   TurnRequest,
@@ -700,7 +699,9 @@ export async function updateCaseTitle(caseId: string, title: string): Promise<vo
   await caseWrite(async () => {
     const response = await authenticatedFetchWithRetry(`${await getApiTransport().baseUrl()}/api/v1/cases/${caseId}`, {
       method: 'PUT',
-      body: prepareBody({ title } as CaseUpdateRequest),
+      // `satisfies` the generated schema: tsc refuses any field it does not
+      // declare, which the server answers 422 (contract 16.0.0, fm#2823).
+      body: prepareBody({ title } satisfies components["schemas"]["CaseUpdateRequest"]),
       credentials: 'include'
     });
 

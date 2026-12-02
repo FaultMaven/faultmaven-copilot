@@ -1,7 +1,7 @@
 {
   "$comment": "The FaultMaven API contract this client is written against. Moving `ref` is how this repository ADOPTS a contract change: the backend publishes by merging, and nothing reaches this client until this file says so. See docs/reference/api/openapi.json in the API repo, and its docs/development/api-contract-changes.md for the process.",
   "repository": "FaultMaven/faultmaven",
-  "ref": "08a5cd3101a4e17f1134f8e78f0e640630bc22c2",
-  "contractVersion": "15.0.0",
-  "adopted": "2026-11-15"
+  "ref": "2906aae28539b2c1a3dab0eda88e1580ee618e73",
+  "contractVersion": "16.12.0",
+  "adopted": "2026-12-02"
 }
