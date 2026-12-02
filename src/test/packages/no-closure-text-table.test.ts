@@ -11,17 +11,24 @@
  * without an edit.
  *
  * A reason counts as a key only where it maps to TEXT:
- * - an object key (after `{`, `,` or at a line start, never after `?`) whose
- *   value is a string or template literal, or an object holding one;
+ * - an object key after `{` or `,`, or opening a line, whose value is a string
+ *   or template literal, or an object holding one. A key opening a line whose
+ *   previous non-blank line ends in `?` is read as a ternary branch, not a key;
  * - a `case` label whose branch holds one before the next label;
- * - a `[reason, …]` entry (a `Map`'s) whose value is one.
- * A reason keying a boolean, or a ternary branch, is not a table.
+ * - a `Map` entry: `[reason, value]` opened right after `[` or `,` (across
+ *   whitespace and newlines) and closed before the next `,` or `]`, whose value
+ *   is a string or template literal, or an object holding one, and not itself
+ *   a published reason.
+ * So these are not tables: a reason keying a boolean; a ternary branch, with
+ * `?` leading its line or ending the line before; a reason array used as a set
+ * (`[a, b].includes(r)`, `new Set([a, b])`, `f(x, [a, b].includes(r))`).
  *
  * Scope: `.ts`/`.tsx` under `packages/copilot-ui` and `src`, skipping test
  * files and directories, `node_modules`, dot-directories and the generated
  * `api.generated.ts` (the JSON files are never read). It does not cover a table
  * built by `map.set(reason, …)` calls or computed keys (`[REASON]: …`), an
- * if-chain or ternary returning text, or a file outside those two trees.
+ * if-chain or ternary returning text, a line-start key placed right after a
+ * line ending in `?`, or a file outside those two trees.
  */
 import { describe, it, expect } from 'vitest';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
@@ -45,13 +52,18 @@ function walk(dir: string, out: string[] = []): string[] {
 /** A string or template literal, or an object holding one, at the start of a value. */
 const TEXT = '\\s*([\'"`]|\\{[^}]*[\'"`])';
 
+/** A Map entry's value: a string or template literal, or an object holding one; never a reason. */
+const ENTRY_VALUE =
+  `(?!\\s*['"\`](${REASONS.join('|')})['"\`])` +
+  '\\s*(\'[^\'\\n]*\'|"[^"\\n]*"|`[^`]*`|\\{[^}]*[\'"`][^}]*\\})\\s*\\]\\s*[,\\]]';
+
 /** The published reasons `src` maps to text: see the rules above. */
 function reasonKeys(src: string): string[] {
   return REASONS.filter((reason) => {
     const quoted = `['"\`]?${reason}['"\`]?`;
-    return new RegExp(`(^|[{,])\\s*${quoted}\\s*:${TEXT}`, 'm').test(src)
+    return new RegExp(`([{,]|(?<!\\?\\s*)^)\\s*${quoted}\\s*:${TEXT}`, 'm').test(src)
       || new RegExp(`\\bcase\\s+${quoted}\\s*:((?!\\bcase\\b|\\bdefault\\b)[^}])*?['"\`]`).test(src)
-      || new RegExp(`\\[\\s*['"\`]${reason}['"\`]\\s*,${TEXT}`).test(src);
+      || new RegExp(`[[,]\\s*\\[\\s*['"\`]${reason}['"\`]\\s*,${ENTRY_VALUE}`).test(src);
   });
 }
 
@@ -68,6 +80,7 @@ describe('no copilot source maps a closure reason to text (pin 1)', () => {
   it.each([
     ['a record', `const T = { ${REASONS[0]}: 'One', '${REASONS[1]}': 'Two' };`],
     ['a Map', `new Map([['${REASONS[0]}', 'One'], ["${REASONS[1]}", 'Two']]);`],
+    ['a Map laid out one entry per line', `new Map([\n  ['${REASONS[0]}', 'One'],\n  ['${REASONS[1]}', { label: \`Two\` }],\n]);`],
     ['a switch', `switch (r) {\n  case '${REASONS[0]}': return 'One';\n  case '${REASONS[1]}': return 'Two';\n}`],
     ['a split table', `const A = { ${REASONS[0]}: 'One' };\nconst B = { ${REASONS[1]}: { label: 'Two' } };`],
   ])('catches %s (positive control)', (_shape, fixture) => {
@@ -77,6 +90,9 @@ describe('no copilot source maps a closure reason to text (pin 1)', () => {
   it.each([
     ['a reason read as a value', `if (c.reason === '${REASONS[0]}') x = { reason: '${REASONS[1]}' }; m.get(reason);`],
     ['a ternary', `const t = r === x ? '${REASONS[0]}' : '${REASONS[1]}';\nconst u = a\n  ? '${REASONS[0]}'\n  : 'Other';`],
+    ['a ternary with `?` at line end', `const t = r === x ?\n  '${REASONS[0]}' :\n\n  '${REASONS[1]}';\nconst u = r === y ?\n  '${REASONS[1]}' :\n  'Other';`],
+    ['reason arrays used as sets', `if (['${REASONS[0]}', '${REASONS[1]}'].includes(r)) x = 1;\nconst S = new Set([\n  '${REASONS[0]}',\n  '${REASONS[1]}',\n]);\nconst P = [['${REASONS[0]}', '${REASONS[1]}']];`],
+    ['a reason-array set passed as a later argument', `f(x, ['${REASONS[0]}', '${REASONS[1]}'].includes(r));\ng(y, ['${REASONS[1]}', '${REASONS[0]}']);`],
     ['a reason-keyed boolean object', `const SHOWN = { ${REASONS[0]}: true, '${REASONS[1]}': false };`],
     ['a switch branching to no text', `switch (r) {\n  case '${REASONS[0]}': return true;\n  case '${REASONS[1]}': return false;\n}`],
   ])('passes %s (negative control)', (_shape, fixture) => {
