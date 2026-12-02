@@ -570,6 +570,8 @@ export const ChatWindow = memo(ChatWindowComponent, (prevProps, nextProps) => {
     prevProps.activeCase?.state === nextProps.activeCase?.state &&
     prevProps.activeCase?.closure_reason === nextProps.activeCase?.closure_reason &&
     prevProps.activeCase?.closed_at === nextProps.activeCase?.closed_at &&
+    // ResolutionActionsCard's fallback duration ends at `resolved_at || closed_at`.
+    prevProps.activeCase?.resolved_at === nextProps.activeCase?.resolved_at &&
     // The closure labels' one source; it can land after the state change.
     prevProps.activeCase?.outcome === nextProps.activeCase?.outcome &&
     prevProps.loading === nextProps.loading &&

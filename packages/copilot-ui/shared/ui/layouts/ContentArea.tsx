@@ -203,6 +203,11 @@ const arePropsEqual = (prevProps: ContentAreaProps, nextProps: ContentAreaProps)
   if (prevProps.activeCase?.case_id !== nextProps.activeCase?.case_id) return false;
   if (prevProps.activeCase?.state !== nextProps.activeCase?.state) return false;
   if (prevProps.activeCase?.outcome !== nextProps.activeCase?.outcome) return false;
+  // The closure fields can merge without the outcome (the reconcile's list
+  // fallback); the resolution card's duration reads the two times.
+  if (prevProps.activeCase?.closure_reason !== nextProps.activeCase?.closure_reason) return false;
+  if (prevProps.activeCase?.closed_at !== nextProps.activeCase?.closed_at) return false;
+  if (prevProps.activeCase?.resolved_at !== nextProps.activeCase?.resolved_at) return false;
 
   // Ignore function reference changes (callbacks are stable from parent)
   return true;
