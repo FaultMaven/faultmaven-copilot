@@ -323,22 +323,19 @@ export interface paths {
         get: operations["get_llm_config_api_v1_admin_llm_config_get"];
         /**
          * Update Llm Config
-         * @description Update LLM provider configuration.
+         * @description Update the stored LLM configuration (#3436).
          *
-         *     Persists configuration changes to the database as overrides that take
-         *     precedence over environment variables. After saving, the settings
-         *     singleton and provider registry are reset so changes take effect
-         *     immediately without a restart.
-         *
-         *     Accepts partial updates — only provided fields are changed.
-         *
-         *     Returns:
-         *         LLMConfigUpdateResponse with list of updated keys
+         *     Stores each role's pair, strict mode and a provider's API key, and removes
+         *     the stored keys ``reset`` names, in one write judged as startup would
+         *     judge it (``save_and_reload``); then hot-reloads. Stored values outrank
+         *     the environment.
          *
          *     Raises:
          *         401 Unauthorized: No valid JWT token
-         *         403 Forbidden: Standalone deployment (config is read-only)
-         *         422 Unprocessable Entity: Invalid provider name
+         *         403 Forbidden: Not a platform admin, or a standalone deployment
+         *             (config is read-only there; the detail names the variables)
+         *         422 Unprocessable Entity: An unknown field, role or provider; or a
+         *             write the server would refuse; nothing is stored or removed
          *         503 Service Unavailable: LLM provider not initialized
          */
         put: operations["update_llm_config_api_v1_admin_llm_config_put"];
@@ -5665,13 +5662,15 @@ export interface components {
             knowledge_indexing: components["schemas"]["KnowledgeIndexingStatus"];
             /**
              * Llm Provider
-             * @description Primary LLM provider name
+             * @description The provider routing tries first: the head of the provider registry's fallback chain, the same value GET /admin/llm/config reports as primary_provider. `not_set` when the chain is empty.
              */
             llm_provider: string;
             /** @description Effective values of the settings that bound self-service sign-up: whether an org-less SSO identity may provision a personal tenant, how many such tenants may be provisioned per hour deployment-wide, and how many investigation turns each one gets per UTC day. */
             personal_tenant_limits: components["schemas"]["PersonalTenantLimitsStatus"];
             /** Pii Redaction Enabled */
             pii_redaction_enabled: boolean;
+            /** @description The prompt budget a turn's first build is sized to: the configured and in-effect targets and the hard ceiling (#3411). */
+            prompt_budget: components["schemas"]["PromptBudgetStatus"];
             /**
              * Rate Limit Enabled
              * @description Rate limiting middleware is installed on this deployment. Read from the running middleware stack rather than from configuration: no rate-limit setting exists, the protection presets decide by environment name, and no environment variable turns it off. A deployment reports false here only if protection setup raised and the development carve-out let it boot anyway.
@@ -6134,7 +6133,7 @@ export interface components {
             config_readonly: boolean;
             /**
              * Config Sources
-             * @description Provenance per overridable setting key: 'admin-override' (set via the dashboard, stored in the DB) or 'env-default' (.env / seed). Always 'env-default' in standalone (no DB overrides).
+             * @description Provenance per storable setting key (each role's provider and model, strict_provider_mode, each provider's API key): 'admin-override' (a row is stored, a blank one included) or 'env-default' (.env / seed). Always 'env-default' in standalone (no DB overrides).
              */
             config_sources?: {
                 [key: string]: string;
@@ -6153,8 +6152,13 @@ export interface components {
                 [key: string]: components["schemas"]["LLMProviderDetail"];
             };
             /**
+             * Retired Stored Keys
+             * @description Stored keys nothing applies (retired names, #3436): removable with fm-llm-overrides. Names only, never values; empty in standalone.
+             */
+            retired_stored_keys?: string[];
+            /**
              * Role Routing
-             * @description Resolved (provider, model) per capability role, with provenance. Read-only: role routing is set in the environment and is not in the dashboard's override allowlist.
+             * @description Resolved (provider, model) per capability role, with provenance. A stored blank provider follows chat: its row reads 'inherited' while config_sources reports the key 'admin-override'.
              */
             role_routing?: components["schemas"]["LLMRoleRouting"][];
             /** Strict Mode */
@@ -6167,42 +6171,56 @@ export interface components {
         };
         /**
          * LLMConfigUpdateRequest
-         * @description Request to update LLM configuration.
+         * @description Request to update the stored LLM configuration (#3436). Unknown fields
+         *     are refused (422), the retired primary_provider, fallback_chain and model
+         *     included.
          */
         LLMConfigUpdateRequest: {
             /**
              * Api Key
-             * @description New API key value for the specified provider
+             * @description New API key value for provider_name (with it)
              */
             api_key?: string | null;
             /**
-             * Fallback Chain
-             * @description New fallback chain order
-             */
-            fallback_chain?: string[] | null;
-            /**
-             * Model
-             * @description Model to use for the specified provider (requires provider_name)
-             */
-            model?: string | null;
-            /**
-             * Primary Provider
-             * @description New primary provider name
-             */
-            primary_provider?: string | null;
-            /**
              * Provider Name
-             * @description Provider to update API key or model for
+             * @description The provider whose API key is set (with api_key)
              */
             provider_name?: string | null;
+            /**
+             * Reset
+             * @description Stored keys to remove, each back to the environment's value; a role's provider takes its stored model with it
+             */
+            reset?: string[];
+            /**
+             * Roles
+             * @description Per role (chat, classifier, synthesis, knowledge, da, structured_output), the pair to store
+             */
+            roles?: {
+                [key: string]: components["schemas"]["LLMRolePairUpdate"];
+            };
+            /**
+             * Strict Mode
+             * @description Store strict_provider_mode
+             */
+            strict_mode?: boolean | null;
         };
         /**
          * LLMConfigUpdateResponse
          * @description Response after updating LLM configuration.
          */
         LLMConfigUpdateResponse: {
+            /**
+             * Applied
+             * @description This replica serves the stored configuration. False: stored, but its reload refused it; the message says why
+             */
+            applied: boolean;
             /** Message */
             message: string;
+            /**
+             * Reset Keys
+             * @description Stored keys that were removed
+             */
+            reset_keys?: string[];
             /**
              * Timestamp
              * Format: date-time
@@ -6300,6 +6318,11 @@ export interface components {
              * @description Provider responded to last health check
              */
             connected: boolean;
+            /**
+             * Default Model
+             * @description The model a role on this provider runs with none set
+             */
+            default_model?: string | null;
             /** Display Name */
             display_name: string;
             /**
@@ -6325,6 +6348,19 @@ export interface components {
             /** Name */
             name: string;
             /**
+             * Open Catalogue
+             * @description Any model name may be set for this provider, not only available_models (the model spec file, #3436)
+             * @default false
+             */
+            open_catalogue: boolean;
+            /**
+             * Role Defaults
+             * @description Per role, the model a role on this provider runs with none set, where it differs from default_model
+             */
+            role_defaults?: {
+                [key: string]: string;
+            };
+            /**
              * Selected Model
              * @description Currently active model for this provider
              */
@@ -6342,13 +6378,29 @@ export interface components {
             state: string;
         };
         /**
+         * LLMRolePairUpdate
+         * @description One role's stored pair to set. An absent field is left as stored.
+         */
+        LLMRolePairUpdate: {
+            /**
+             * Model
+             * @description Store <role>_model. An empty string stores it blank: the provider's default for the role.
+             */
+            model?: string | null;
+            /**
+             * Provider
+             * @description Store <role>_provider. An empty string stores it blank: the role follows chat, outranking the environment (refused for chat). Given without a model, the role's stored model is stored blank too.
+             */
+            provider?: string | null;
+        };
+        /**
          * LLMRoleRouting
          * @description Resolved routing for one capability role.
          *
-         *     ``primary_provider`` alone does not describe what is running: three roles
-         *     ship pinned to a provider of their own and stay put when the anchor moves,
-         *     and the rest ship unset and follow it. A page showing only the anchor
-         *     reports a configuration that omits load-bearing routing (#1206).
+         *     ``primary_provider`` alone does not describe what is running: a role set to
+         *     a provider of its own stays put when the anchor moves, and an unset role
+         *     follows it. A page showing only the anchor reports a configuration that
+         *     omits load-bearing routing (#1206).
          */
         LLMRoleRouting: {
             /**
@@ -6358,12 +6410,17 @@ export interface components {
             model: string;
             /**
              * Model Key
-             * @description Environment key carrying the model decision, e.g. GEMINI_CLASSIFIER_MODEL or GEMINI_MODEL; empty when unset. A per-task key does not move when the provider's model is changed
+             * @description Environment key carrying the model decision, e.g. CLASSIFIER_MODEL or CHAT_MODEL; empty when no variable names it (model_source spec-default)
              */
             model_key: string;
             /**
+             * Model Listed
+             * @description The model is in its provider's list in the model spec file. False: not listed on a closed catalogue. Null: no model, or an open catalogue (azure, openrouter, local) that does not list it, so nothing was checked
+             */
+            model_listed: boolean | null;
+            /**
              * Model Source
-             * @description Where the model came from: 'env-default', 'admin-override', or 'unset' (no model configured for this provider)
+             * @description Where the model came from: 'env-default' (a variable names it), 'admin-override', or 'spec-default' (no variable names it: the model spec file's default, or none for a provider without one)
              */
             model_source: string;
             /**
@@ -6373,7 +6430,7 @@ export interface components {
             provider: string;
             /**
              * Provider Initialized
-             * @description The named provider was built by the registry. False means its credential is missing, the routing is inert, and this role's calls fall back to fallback_chain
+             * @description The named provider was built by the registry. False means its credential or configuration is missing: a sending role's calls are refused, never sent to another provider, and startup refuses it
              */
             provider_initialized: boolean;
             /**
@@ -6388,7 +6445,7 @@ export interface components {
             provider_source: string;
             /**
              * Role
-             * @description Capability role: chat, multimodal, synthesis, classifier, code, da, knowledge, structured_output
+             * @description Capability role: chat, classifier, synthesis, knowledge, da, structured_output
              */
             role: string;
         };
@@ -6758,7 +6815,7 @@ export interface components {
         LogoutResponse: {
             /**
              * All Sessions Ended
-             * @description Whether every session for this account was ended, not just this one. A deliberate sign-out is account-scoped: the dashboard and the browser extension hold independent token chains, so ending only the presented one leaves the other signed in as the previous user. False means the account-wide revocation did not take and other clients may still be active — the caller should say so rather than report a clean sign-out.
+             * @description Whether every session for this account was ended, not just this one. A deliberate sign-out is account-scoped: the dashboard and the browser extension hold independent token chains, so ending only the presented one leaves the other signed in as the previous user. False means the account-wide revocation did not complete, which may leave a watermark in force that refuses every token issued up to it, and other clients may still be active — the caller should say so rather than report a clean sign-out.
              * @default false
              */
             all_sessions_ended: boolean;
@@ -7147,6 +7204,35 @@ export interface components {
              * @description Engine-derived verification status this turn — the grounding × progress join (healthy | treatment_blocked | open | not_yet_productive | insufficient_evidence | restatement_held). Lets the frontend show the honest partial outcome (e.g. insufficient_evidence) alongside the stalled-milestone surfacing.
              */
             verification_status?: string | null;
+        };
+        /**
+         * PromptBudgetStatus
+         * @description The prompt budget a turn's first build is sized to (#3411), resolved
+         *     on every request by the function the engine sizes with. The squeeze and
+         *     fallback counters that say whether it is enough are in Prometheus
+         *     (``faultmaven_prompt_*``).
+         */
+        PromptBudgetStatus: {
+            /**
+             * Configured Target Tokens
+             * @description PROMPT_TARGET_TOKENS, as configured.
+             */
+            configured_target_tokens: number;
+            /**
+             * Hard Ceiling Tokens
+             * @description The model's context window less its response reserve, the most a prompt may hold. Null when the window is unknown: no hard ceiling is enforced on a turn's first build, and the provider's context-length retry is the net.
+             */
+            hard_ceiling_tokens: number | null;
+            /**
+             * Target Tokens
+             * @description The target in effect: the configured one, clamped to the hard ceiling when the model's window is known.
+             */
+            target_tokens: number;
+            /**
+             * Window Known
+             * @description Whether the model's context window is known.
+             */
+            window_known: boolean;
         };
         /**
          * RelatedHypothesis
@@ -7573,10 +7659,10 @@ export interface components {
             document_type?: string | null;
             /**
              * Filters
-             * @description Advanced filters for search
+             * @description Advanced filters for search; every value is a string
              */
             filters?: {
-                [key: string]: unknown;
+                [key: string]: string;
             } | null;
             /**
              * Limit
