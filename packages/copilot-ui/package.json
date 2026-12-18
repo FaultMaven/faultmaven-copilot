@@ -40,7 +40,7 @@
     "@types/react": "^19.2.8",
     "@types/react-dom": "^19.2.3",
     "typescript": "^5.8.3",
-    "vite": "^6.4.5"
+    "vite": "^6.4.6"
   },
   "dependencies": {
     "@fontsource/dm-sans": "^5.2.8",
