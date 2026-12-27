@@ -67,7 +67,11 @@ if (typeof window !== 'undefined') {
 import { setApiTransport } from '@faultmaven/copilot-ui/lib/api/transport';
 import { setHostStore } from '@faultmaven/copilot-ui/lib/host-store';
 import { setHostEndpoints } from '@faultmaven/copilot-ui/lib/host-endpoints';
-import { beforeEach as _beforeEach } from 'vitest';
+import { afterAll as _afterAll, beforeEach as _beforeEach } from 'vitest';
+import { settleStoreSave } from './support/settle-store-save';
+
+// Registered before any hook of the test file, so it runs after all of them.
+_afterAll(settleStoreSave);
 
 _beforeEach(() => {
   // A host always installs its store before the shared UI reads state.
