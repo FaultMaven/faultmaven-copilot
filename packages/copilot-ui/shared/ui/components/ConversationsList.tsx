@@ -2,8 +2,8 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { UserCase, getUserCases, SIDEBAR_CASE_LIST_QUERY, deleteCase as deleteCaseApi, generateCaseTitle } from '../../../lib/api';
 import { ConversationItem } from './ConversationItem';
 import LoadingSpinner from './LoadingSpinner';
-import { HttpError, extractErrorMessage } from '../../../lib/errors/http-error';
-import { describeWait, CaseNotFoundError, CaseWorkInProgressError, CaseDeleteUnavailableError } from '../../../lib/errors/types';
+import { extractErrorMessage } from '../../../lib/errors/http-error';
+import { describeWait, CaseDeleteInProgressError, CaseNotFoundError, CaseWorkInProgressError, CaseDeleteUnavailableError } from '../../../lib/errors/types';
 import { ErrorClassifier } from '../../../lib/errors/classifier';
 import {
   sanitizeBackendCases,
@@ -14,8 +14,11 @@ import {
 import { idMappingManager } from '../../../lib/optimistic';
 import { selectCaseTitle } from '../../../lib/state/case-title';
 import { createLogger } from '../../../lib/utils/logger';
+import { CASE_DELETING_NOTICE } from '../../../lib/cases/deleting';
 import { DRIVER_READ_ONLY_NOTICE, isCreatedBy } from '../../../lib/cases/driver';
+import { reloadDrivenCaseList } from '../../../lib/state/case-list-reload';
 import { getEpoch } from '../../../lib/state/session-epoch';
+import { useAppStore } from '../../../lib/state/store';
 import { isCaseWriteRefusal, readBackRefusedWrite } from '../../../lib/state/write-refused';
 
 const log = createLogger('ConversationsList');
@@ -279,10 +282,21 @@ export function ConversationsList({
       const errorMessage = e?.message || 'Title generation failed';
       log.warn('Smart title generation failed', { error: errorMessage, caseId });
 
+      const refusal = ErrorClassifier.classify(e);
+      // A delete of the case is running: handled as the turn hooks handle it.
+      // The read-back shows the case read-only, or closes it once it is gone.
+      if (refusal instanceof CaseDeleteInProgressError) {
+        if (epoch !== getEpoch()) return;
+        void useAppStore.getState().refreshActiveCase(resolvedCaseId);
+        void reloadDrivenCaseList(epoch);
+        setTitleGenStatus({ message: CASE_DELETING_NOTICE, type: 'info' });
+        return;
+      }
+
       // A 403 or 404: the case is gone, or another account drives it (#384,
       // faultmaven#2806). Only its row says which, and acts on it (the case
       // closes, or leaves the list); the status says what was found.
-      if (isCaseWriteRefusal(e, ErrorClassifier.classify(e))) {
+      if (isCaseWriteRefusal(e, refusal)) {
         const reading = await readBackRefusedWrite(resolvedCaseId, epoch);
         if (reading === 'gone' || reading === 'driven_by_other') {
           setTitleGenStatus({
@@ -387,45 +401,13 @@ export function ConversationsList({
     } catch (e: unknown) {
       // The delete's own refusals (contract 14.14.0) cleared nothing, so the
       // case still exists: re-insert its row before the reload, so it shows
-      // meanwhile, and say why. Classified, because either error shape
-      // `deleteCase` throws carries the code.
+      // meanwhile, and say why.
       const refusal = ErrorClassifier.classify(e);
       if (refusal instanceof CaseWorkInProgressError || refusal instanceof CaseDeleteUnavailableError) {
         log.warn('Case deletion refused; the case is kept', { caseId, refusal: refusal.name });
         reinsert();
         await reloadAndSay(`${refusal.userMessage} ${refusal.userAction}`);
         return;
-      }
-
-      // A 409 that arrives as an HttpError (the shape after a credential
-      // refresh) is read as a duplicate delete request (the dedup
-      // middleware's). On the common path, any other 409 takes the generic
-      // branch below.
-      if (e instanceof HttpError && e.is(409)) {
-        log.warn('Delete request was a duplicate, case may already be deleted', { caseId });
-
-        // Don't restore the case to UI - it's likely already deleted or being deleted
-        // Add to recently deleted to prevent reappearance
-        setRecentlyDeleted(prev => new Set(prev).add(caseId));
-
-        // Auto-clear after a longer delay for duplicate errors
-        setTimeout(() => {
-          setRecentlyDeleted(prev => {
-            const newSet = new Set(prev);
-            newSet.delete(caseId);
-            return newSet;
-          });
-          // Refresh to get accurate state
-          loadCases().catch((err) => {
-            log.warn('Failed to refresh cases after duplicate delete', { error: err });
-          });
-        }, 3000);
-
-        // Show user-friendly message
-        const duplicate = 'This case was recently deleted or is already being processed. Refreshing...';
-        showNotice(duplicate, 3000);
-
-        return; // Don't restore UI or show error
       }
 
       // Any other failure: the reload reads the server's list (`deleteCase`

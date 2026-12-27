@@ -8,7 +8,6 @@
  * dragged the whole credential stack into everything the shared UI touches.
  */
 import { authenticatedFetchWithRetry } from '../client';
-import { createHttpErrorFromResponse } from '../../errors/http-error';
 import { getApiTransport } from '../transport';
 import type { UserProfile } from '../types';
 
@@ -17,10 +16,6 @@ export async function getCurrentUser(): Promise<UserProfile> {
     `${await getApiTransport().baseUrl()}/api/v1/auth/me`,
     { method: 'GET', credentials: 'include' },
   );
-
-  if (!response.ok) {
-    throw await createHttpErrorFromResponse(response);
-  }
 
   return response.json();
 }

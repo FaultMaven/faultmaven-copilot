@@ -19,13 +19,18 @@
  * only its own pointer.
  *
  * Shared by the two turn-sending paths (message and upload), which each send
- * their own create request.
+ * their own create request through `createLazyCase`.
  */
+import { createCase, type CreateCaseRequest } from '../api';
+import { IdempotencyKeyReuseError, RequestInProgressError } from '../errors/types';
 import type { UserCase } from '../../types/case';
 import { idMappingManager, OptimisticIdGenerator } from '../optimistic';
 import { createLogger } from '../utils/logger';
+import { resilientOperation } from '../utils/resilient-operation';
 import { reloadDrivenCaseList } from './case-list-reload';
+import { getEpoch } from './session-epoch';
 import { useAppStore } from './store';
+import { isAmbiguousFailure } from './unsent-attachments';
 
 const log = createLogger('lazy-case');
 
@@ -53,6 +58,62 @@ export function claimLazyCase(): string {
   void store.setActiveCaseId(optimisticId);
   store.setHasUnsavedNewChat(false);
   return optimisticId;
+}
+
+/** One slot each: the bodies differ and the server fingerprints them, so a shared key would be refused. */
+type LazyCreatePath = 'message' | 'upload';
+
+/**
+ * The `Idempotency-Key` of a path's create, held from the start of its send
+ * (faultmaven#3227). A create that may have committed keeps it, so the resend
+ * replays that case instead of making a second one. A key serves one new chat:
+ * a success on either path, a session change or opening a case drops it, and a
+ * create still in flight (a panel mounted again) does not share it.
+ */
+const heldKeys = new Map<LazyCreatePath, { key: string; epoch: number; sending: boolean; ambiguous: boolean }>();
+
+/** Forget both keys: the new chat they were made for is over. */
+export function dropHeldCreateKeys(): void {
+  heldKeys.clear();
+}
+
+/** Create the case claimed as `optimisticId`, under the path's held key or, with none, that id. */
+export async function createLazyCase(
+  path: LazyCreatePath,
+  optimisticId: string,
+  request: CreateCaseRequest,
+): Promise<UserCase> {
+  const epoch = getEpoch();
+  const prior = heldKeys.get(path);
+  const held = prior && prior.epoch === epoch && !prior.sending
+    ? prior
+    : { key: optimisticId, epoch, sending: false, ambiguous: false };
+  held.sending = true;
+  heldKeys.set(path, held);
+  try {
+    const newCase = await resilientOperation({
+      operation: async () => {
+        try {
+          return await createCase(request, { idempotencyKey: held.key });
+        } catch (error) {
+          // Every attempt counts, not only the last: the first may have committed.
+          held.ambiguous ||= isAmbiguousFailure(error);
+          throw error;
+        }
+      },
+      context: { operation: 'case_create', metadata: { optimisticId } },
+      // Safe to retry a network failure: every attempt carries the one key.
+      idempotent: true,
+    });
+    dropHeldCreateKeys();
+    return newCase;
+  } catch (error) {
+    const spent = !held.ambiguous || error instanceof IdempotencyKeyReuseError;
+    if (spent && heldKeys.get(path) === held) heldKeys.delete(path);
+    throw error;
+  } finally {
+    held.sending = false;
+  }
 }
 
 /**
@@ -121,14 +182,17 @@ export async function landLazyCase(optimisticId: string, newCase: UserCase, epoc
 }
 
 /**
- * The create for `optimisticId` failed: no mapping exists, and an active id
- * left on it would make the next submit POST a turn against an optimistic id.
- * Clear it (which also removes `faultmaven_current_case`) and reopen the new
- * chat composer, but only while the panel still shows it.
+ * The create for `optimisticId` failed with `error`: no mapping exists, and an
+ * active id left on it would make the next submit POST a turn against an
+ * optimistic id. Clear it (which also removes `faultmaven_current_case`) and
+ * reopen the new chat composer, but only while the panel still shows it. An
+ * earlier try that may still be running may make the case: the list is reloaded.
  */
-export async function abandonLazyCase(optimisticId: string): Promise<void> {
+export async function abandonLazyCase(optimisticId: string, error: unknown, epoch: number): Promise<void> {
   const store = useAppStore.getState();
-  if (store.activeCaseId !== optimisticId) return;
-  await store.setActiveCaseId(null);
-  store.setHasUnsavedNewChat(true);
+  if (store.activeCaseId === optimisticId) {
+    await store.setActiveCaseId(null);
+    store.setHasUnsavedNewChat(true);
+  }
+  if (error instanceof RequestInProgressError) void reloadDrivenCaseList(epoch);
 }

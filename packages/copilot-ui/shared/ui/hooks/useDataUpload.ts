@@ -1,6 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
 import {
-  createCase,
   submitTurn,
   TurnRequest,
   TurnResponse,
@@ -52,7 +51,7 @@ import { useError } from '../../../lib/errors';
 import { applyWriteRefused, refusalText } from '../../../lib/state/write-refused';
 import { applyTurnCaseState, applyUnrepliedTurn } from '../../../lib/state/turn-case-state';
 import { reloadDrivenCaseList } from '../../../lib/state/case-list-reload';
-import { abandonLazyCase, claimLazyCase, landLazyCase } from '../../../lib/state/lazy-case';
+import { abandonLazyCase, claimLazyCase, createLazyCase, landLazyCase } from '../../../lib/state/lazy-case';
 import { notifyCaseChanged } from './case-changed';
 
 const log = createLogger('useDataUpload');
@@ -65,13 +64,6 @@ export function useDataUpload(onCaseChanged?: (caseId: string) => void) {
   // when this hook unmounts, so a detached poll loop doesn't keep hitting the
   // backend. Aborts are treated as silent cancellations, not upload failures.
   const inFlightControllers = useRef<Set<AbortController>>(new Set());
-
-  // The Idempotency-Key of a case creation that failed AMBIGUOUSLY (no HTTP
-  // response, or a gateway status): the case may exist. The user's resend
-  // reuses it, so the backend replays that create (same principal, same body,
-  // 2xx cached for an hour) instead of making a second case. Cleared on
-  // success, on a definite failure, and when the session changes.
-  const pendingCaseKey = useRef<{ key: string; epoch: number } | null>(null);
 
   useEffect(() => {
     const controllers = inFlightControllers.current;
@@ -434,31 +426,16 @@ export function useDataUpload(onCaseChanged?: (caseId: string) => void) {
         // path (`lazy-case.ts`): whether the user is still on it when it lands
         // is a question about THIS id, not about the `null` of a new chat.
         const optimisticCaseId = claimLazyCase();
-        let caseIdempotencyKey = '';
         try {
-          // Stable key for this logical case creation so an ambiguous network
-          // failure can be auto-retried without the backend creating a second
-          // case. Generated once, OUTSIDE the retry closure, so every retry of
-          // this attempt reuses it.
-          const held = pendingCaseKey.current;
-          caseIdempotencyKey = held && held.epoch === epoch ? held.key : crypto.randomUUID();
-          const caseData = await resilientOperation({
-            operation: () => createCase(
-              {
-                title: null,
-                priority: 'medium',
-                metadata: {
-                  created_via: 'browser_extension',
-                  auto_generated: true
-                }
-              },
-              { idempotencyKey: caseIdempotencyKey }
-            ),
-            context: { operation: 'case_create' },
-            idempotent: true,
+          const caseData = await createLazyCase('upload', optimisticCaseId, {
+            title: null,
+            priority: 'medium',
+            metadata: {
+              created_via: 'browser_extension',
+              auto_generated: true
+            }
           });
 
-          pendingCaseKey.current = null;
           const newCaseId = caseData.case_id;
           if (!newCaseId) {
             throw new Error('Backend response missing case_id');
@@ -488,11 +465,8 @@ export function useDataUpload(onCaseChanged?: (caseId: string) => void) {
           // Nothing reached the server: say what was not sent. A failure that
           // carries no HTTP response may still have created the case, and the
           // notice words that ambiguity the same way a failed turn does.
-          pendingCaseKey.current = isAmbiguousFailure(error) && caseIdempotencyKey
-            ? { key: caseIdempotencyKey, epoch }
-            : null;
           // Back to the new chat composer, while the panel still shows it.
-          await abandonLazyCase(optimisticCaseId);
+          await abandonLazyCase(optimisticCaseId, error, epoch);
           showError(notSentError(unsent, 'The case could not be created.', error));
           return {
             success: false,

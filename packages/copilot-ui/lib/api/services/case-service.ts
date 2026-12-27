@@ -6,12 +6,9 @@ import { authenticatedFetchWithRetry, prepareBody } from "../client";
 import { createLogger } from "../../utils/logger";
 import { credentialWaitMs, turnTimingFor } from "../../utils/keyed-turn-retry";
 import { caseCacheManager } from "../../cache/case-cache";
-import { createHttpErrorFromResponse } from "../../errors/http-error";
-import { errorBodyText } from "../../errors/error-body";
 import { isRetryableError } from "../../utils/retry";
 import { AuthenticationError, CaseNotFoundError, CredentialUnavailableError, isUnlabelledNotFound, SessionExpiredError, SessionSwitchedError } from "../../errors/types";
 import {
-  APIError,
   CreateCaseRequest,
   TitleResponse,
   TurnRequest,
@@ -331,11 +328,6 @@ export async function getCase(caseId: string): Promise<UserCase> {
     `${await getApiTransport().baseUrl()}/api/v1/cases/${encodeURIComponent(caseId)}`,
     { method: 'GET', credentials: 'include' }
   ).catch((error: unknown) => { throw asCaseReadError(error); });
-  if (!response.ok) {
-    const errorData: APIError = await response.json().catch(() => ({} as any));
-    const error = Object.assign(new Error(errorBodyText(errorData) || `Failed to get case: ${response.status}`), { status: response.status });
-    throw asCaseReadError(error);
-  }
   const caseData = await response.json();
   if (!caseData || !caseData.case_id) {
     throw new Error('Invalid CaseDetail shape from server');
@@ -508,10 +500,6 @@ export async function getUserCases(filters?: CaseListFilters): Promise<UserCase[
   // that and must not refill the slot.
   const cacheGeneration = caseCacheManager.currentGeneration();
   const response = await authenticatedFetchWithRetry(url.toString(), { method: 'GET', credentials: 'include' });
-  if (!response.ok) {
-    const errorData: APIError = await response.json().catch(() => ({}));
-    throw new Error(errorBodyText(errorData) || `Failed to get cases: ${response.status}`);
-  }
   // A 200 whose body will not parse is NOT an empty list. Substituting
   // `{ cases: [] }` here made it one, and it passed the shape guards below and
   // reached `setCachedCases([])` — because the sidebar's own fetch IS the
@@ -556,11 +544,6 @@ export async function createCase(
       ? { headers: { 'Idempotency-Key': options.idempotencyKey } }
       : {})
   });
-
-  if (!response.ok) {
-    const errorData: APIError = await response.json().catch(() => ({} as any));
-    throw new Error(errorBodyText(errorData) || `Failed to create case: ${response.status}`);
-  }
 
   // Parse response - API returns CaseSummary directly per OpenAPI spec
   const caseData = await response.json();
@@ -625,27 +608,21 @@ async function caseWrite<T>(write: () => Promise<T>): Promise<T> {
  *   (`CaseWorkInProgressError`).
  * - 503 `CASE_DELETE_UNAVAILABLE` + `Retry-After` (14.14.0): whether work is
  *   running could not be read; the case stays (`CaseDeleteUnavailableError`).
- * - Any other 409 (`DUPLICATE_REQUEST`, the dedup middleware's): the case list
- *   reads it as a duplicate delete only as an `HttpError` (after a credential
- *   refresh); on the common path it shows as a failed delete.
+ * - Any other 409 (`DUPLICATE_REQUEST`, the dedup middleware's) shows as a
+ *   failed delete, with the server's text.
  *
  * @param caseId - The ID of the case to delete
  * @throws The API client's enriched `Error` (`.status`, `.headers`,
- *   `.retryAfter`), or, after a credential refresh, an {HttpError}
+ *   `.retryAfter`)
  */
 export async function deleteCase(caseId: string): Promise<void> {
   // A failed delete drops the cached page too (`caseWrite`): the case list
   // reloads after it to learn whether the case is still listed (#387).
   await caseWrite(async () => {
-    const response = await authenticatedFetchWithRetry(`${await getApiTransport().baseUrl()}/api/v1/cases/${caseId}`, {
+    await authenticatedFetchWithRetry(`${await getApiTransport().baseUrl()}/api/v1/cases/${caseId}`, {
       method: 'DELETE',
       credentials: 'include'
     });
-
-    if (!response.ok && response.status !== 204) {
-      // Throw structured HttpError with status code
-      throw await createHttpErrorFromResponse(response);
-    }
   });
   await caseCacheManager.invalidateCache();
 }
@@ -654,20 +631,13 @@ export async function updateCaseTitle(caseId: string, title: string): Promise<vo
   // A failed rename may have committed: `caseWrite` drops the cached page, so
   // the list is not served the old title for 5 minutes (#387).
   await caseWrite(async () => {
-    const response = await authenticatedFetchWithRetry(`${await getApiTransport().baseUrl()}/api/v1/cases/${caseId}`, {
+    await authenticatedFetchWithRetry(`${await getApiTransport().baseUrl()}/api/v1/cases/${caseId}`, {
       method: 'PUT',
       // `satisfies` the generated schema: tsc refuses any field it does not
       // declare, which the server answers 422 (contract 16.0.0, fm#2823).
       body: prepareBody({ title } satisfies components["schemas"]["CaseUpdateRequest"]),
       credentials: 'include'
     });
-
-    if (!response.ok) {
-      // Typed, with its signal headers: a response that arrives here (the retry
-      // after a host token refresh) keeps its `x-error-code`, so a 409
-      // CASE_TERMINAL is still classified as one.
-      throw await createHttpErrorFromResponse(response);
-    }
   });
 
   // Optimistically update cache on success
@@ -713,11 +683,6 @@ export async function getCaseConversation(
       method: 'GET',
       credentials: 'include'
     });
-
-    if (!response.ok) {
-      const errorData: APIError = await response.json().catch(() => ({}));
-      throw new Error(errorBodyText(errorData) || `Failed to get case conversation: ${response.status}`);
-    }
 
     const page = (await response.json()) as MessagesPage;
     lastData = page;
@@ -814,8 +779,8 @@ export async function submitTurn(
     form.append('files', file);
   }
 
-  // A 404 here is the route's case lookup (the async job's poll below is
-  // another resource, and its 404 is not read this way).
+  // Any refusal is thrown by the client with its status and code, and the turn
+  // hooks read it through the classifier.
   const response = await authenticatedFetchWithRetry(`${await getApiTransport().baseUrl()}/api/v1/cases/${caseId}/turns`, {
     method: 'POST',
     body: form,
@@ -828,43 +793,6 @@ export async function submitTurn(
     // so auto- AND manual-retries of the same turn share one key.
     ...(idempotencyKey ? { headers: { 'Idempotency-Key': idempotencyKey } } : {})
   }, (await turnTimingFor(request)).requestTimeoutMs);
-
-  if (response.status === 422) {
-    let detail: any = 'Validation failed (422)';
-    try {
-      const errJson = await response.json();
-      // A 422 from the turn endpoint can carry a nested engine error; prefer
-      // that, then the body's ordinary text, then the raw body so nothing is
-      // lost for diagnosis. `errorBodyText` returns nothing for the array of
-      // field errors a plain FastAPI 422 carries, which falls through to the
-      // stringify below — the same result as before, stated deliberately.
-      const inner = errJson?.detail?.error?.message ?? errorBodyText(errJson) ?? errJson;
-      if (typeof inner === 'string') detail = inner;
-      else detail = JSON.stringify(inner);
-    } catch {
-      // Ignore JSON parsing errors for error body
-    }
-    throw new Error(`422 Unprocessable Entity: ${detail}`);
-  }
-
-  if (response.status === 409) {
-    // Backend OCC conflict — another writer (typically a status change
-    // from another surface) updated the case while this turn was being
-    // processed. Throw typed HttpError so the hook layer can detect it
-    // via the ErrorClassifier → CaseVersionConflictError path and
-    // surface a soft "Case was updated; retry" message instead of a
-    // generic error. Auto-retry would loop on the same conflict, so
-    // CaseVersionConflictError uses manual_retry recovery. A 409 labelled
-    // `CASE_TERMINAL` (the case is resolved or closed) is not a conflict: the
-    // classifier maps it to CaseTerminalError, which is never retried.
-    //
-    // Note: in production, authenticatedFetchWithRetry typically throws
-    // its own enriched Error for non-OK responses (see client.ts), so
-    // this branch is defensive. The classifier handles both shapes via
-    // the `status` property, but this branch ensures direct callers
-    // that bypass the client wrapper still get a typed HttpError.
-    throw await createHttpErrorFromResponse(response);
-  }
 
   const POLL_INITIAL_MS = Number(import.meta.env.VITE_POLL_INITIAL_MS ?? 1500);
   const POLL_BACKOFF = Number(import.meta.env.VITE_POLL_BACKOFF ?? 1.5);
@@ -947,13 +875,6 @@ export async function submitTurn(
     throw new Error(`Async turn polling timed out after ${Math.round(budgetMs / 1000)}s`);
   }
 
-  if (!response.ok) {
-    const errorData: APIError = await response.json().catch(() => ({}));
-    // With its status: an unlabelled 404 here is read back by the turn hooks,
-    // since this route also sends one for something inside the case.
-    throw Object.assign(new Error(errorBodyText(errorData) || `Failed to submit turn: ${response.status}`), { status: response.status });
-  }
-
   return response.json();
 }
 
@@ -999,24 +920,12 @@ export async function generateCaseTitle(
   if (options?.hint) body.hint = options.hint;
   // Generating writes the title: a failure whose answer was lost may have
   // committed one, so `caseWrite` drops the cached page (#387).
-  const response = await caseWrite(async () => {
-    const answer = await authenticatedFetchWithRetry(`${await getApiTransport().baseUrl()}/api/v1/cases/${caseId}/title`, {
+  const response = await caseWrite(async () =>
+    authenticatedFetchWithRetry(`${await getApiTransport().baseUrl()}/api/v1/cases/${caseId}/title`, {
       method: 'POST',
       body: Object.keys(body).length ? prepareBody(body) : undefined,
       credentials: 'include'
-    });
-
-    if (answer.status === 422) {
-      throw new Error('Insufficient context to generate title');
-    }
-    if (!answer.ok) {
-      const errorData: APIError = await answer.json().catch(() => ({}));
-      // With its status, as the client's own error carries it: a 404 or a 403
-      // here is read back by the caller (`readBackRefusedWrite`).
-      throw Object.assign(new Error(errorBodyText(errorData) || `Failed to generate case title: ${answer.status}`), { status: answer.status });
-    }
-    return answer;
-  });
+    }));
   const result: TitleResponse = await response.json();
   const t = (result?.title || '').trim();
   const source = response.headers.get('x-title-source') || undefined;

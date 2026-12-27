@@ -24,7 +24,7 @@ const enriched = (status: number, code?: string, retryAfter?: number): Error =>
     ...(retryAfter === undefined ? {} : { retryAfter }),
   });
 
-/** The `HttpError` a service builds from the response after a credential refresh. */
+/** The `HttpError` a request that bypasses `authenticatedFetch` throws. */
 const snapshotted = (status: number, code: string, retryAfter?: string) =>
   createHttpErrorFromResponse({
     status,

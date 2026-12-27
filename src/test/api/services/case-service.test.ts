@@ -724,33 +724,14 @@ describe('Case Service', () => {
       ).rejects.toThrow('Turn must include at least one of: query, files, or pastedContent');
     });
 
-    it('should throw error on 422 validation error', async () => {
-      const errorResponse = mockResponse(
-        { detail: 'Missing required field' },
-        false,
-        422
-      );
-      (client.authenticatedFetchWithRetry as any).mockResolvedValue(errorResponse);
-
-      await expect(
-        caseService.submitTurn('case-123', { query: 'test' })
-      ).rejects.toThrow('422 Unprocessable Entity');
-    });
-
-    it('a 404 answered as a Response keeps its status, for the hooks to read back (#384)', async () => {
+    it('an unlabelled 404 is passed on as the client threw it, for the hooks to read back (#384)', async () => {
       // The turn route also answers 404 for evidence or a file inside the
       // case, so its unlabelled 404 is not taken for the case: the case row
       // decides (`readBackRefusedWrite`).
-      const errorResponse = mockResponse(
-        { detail: 'UploadedFile not found: file_0001' },
-        false,
-        404
-      );
-      (client.authenticatedFetchWithRetry as any).mockResolvedValue(errorResponse);
+      const refusal = Object.assign(new Error('UploadedFile not found: file_0001'), { status: 404 });
+      (client.authenticatedFetchWithRetry as any).mockRejectedValue(refusal);
 
-      const failure = await caseService.submitTurn('case-123', { query: 'test' }).catch((e: unknown) => e);
-      expect(failure).not.toBeInstanceOf(CaseNotFoundError);
-      expect(failure).toMatchObject({ status: 404, message: 'UploadedFile not found: file_0001' });
+      expect(await caseService.submitTurn('case-123', { query: 'test' }).catch((e: unknown) => e)).toBe(refusal);
     });
 
     it('rejects immediately with AbortError if the signal is already aborted', async () => {

@@ -25,6 +25,7 @@ import { ownedStorage } from '../../owned-storage';
 import { CaseNotFoundError } from '../../errors/types';
 import { ErrorClassifier } from '../../errors/classifier';
 import { reloadDrivenCaseList } from '../case-list-reload';
+import { dropHeldCreateKeys } from '../lazy-case';
 import { nextDeletingReread } from '../../cases/deleting';
 
 /**
@@ -288,6 +289,9 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
     },
 
     handleCaseSelect: (caseId) => {
+      // The one place a case is opened. The user may use the very case a held
+      // key made, and a later new chat must not be given it.
+      dropHeldCreateKeys();
       get().setActiveCaseId(caseId);
       set({ hasUnsavedNewChat: false, activeTab: 'copilot' });
 

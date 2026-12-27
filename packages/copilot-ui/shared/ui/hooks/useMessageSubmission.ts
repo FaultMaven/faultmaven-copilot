@@ -11,7 +11,6 @@ import {
   TurnRequest,
   TurnIntent,
   QuerySource,
-  createCase,
   CreateCaseRequest
 } from '../../../lib/api';
 import {
@@ -53,7 +52,7 @@ import { useError } from '../../../lib/errors';
 import { applyWriteRefused, refusalText } from '../../../lib/state/write-refused';
 import { applyTurnCaseState, applyUnrepliedTurn } from '../../../lib/state/turn-case-state';
 import { reloadDrivenCaseList } from '../../../lib/state/case-list-reload';
-import { abandonLazyCase, claimLazyCase, landLazyCase } from '../../../lib/state/lazy-case';
+import { abandonLazyCase, claimLazyCase, createLazyCase, landLazyCase } from '../../../lib/state/lazy-case';
 import { notSentError } from '../../../lib/state/unsent-attachments';
 import type { QuerySubmitResult } from '../components/UnifiedInputBar';
 import { notifyCaseChanged } from './case-changed';
@@ -118,14 +117,7 @@ export function useMessageSubmission(onCaseChanged?: (caseId: string) => void) {
         priority: 'low'
       };
 
-      // optimisticId is stable for this logical case creation, so it doubles as
-      // the Idempotency-Key: an ambiguous network failure can be auto-retried
-      // without the backend creating a second case.
-      const newCase = await resilientOperation({
-        operation: () => createCase(caseRequest, { idempotencyKey: optimisticId }),
-        context: { operation: 'case_create', metadata: { optimisticId } },
-        idempotent: true,
-      });
+      const newCase = await createLazyCase('message', optimisticId, caseRequest);
       const realCaseId = newCase.case_id;
 
       if (epoch !== getEpoch()) {
@@ -478,7 +470,7 @@ export function useMessageSubmission(onCaseChanged?: (caseId: string) => void) {
         log.error('Failed to create case', error);
         // Roll back the optimistic active-case state set above, while the
         // panel still shows it (`abandonLazyCase`).
-        await abandonLazyCase(optimisticCaseId);
+        await abandonLazyCase(optimisticCaseId, error, epoch);
         showError(notSentError(
           { attachments: [], hasQuery: true },
           'The case could not be created.',

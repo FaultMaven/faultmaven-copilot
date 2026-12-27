@@ -13,6 +13,7 @@ import {
   RateLimitError,
   CaseVersionConflictError,
   TurnInProgressError,
+  RequestInProgressError,
   IdempotencyKeyReuseError,
   TurnReplayUnavailableError,
   CaseTerminalError,
@@ -143,6 +144,10 @@ export class ErrorClassifier {
             error,
             context
           );
+        }
+        // Contract 15.14.0: the same answer for any other keyed POST (here, the create).
+        if (errorCode === 'IDEMPOTENCY_REQUEST_IN_PROGRESS') {
+          return new RequestInProgressError(error.message, error, context);
         }
         if (errorCode === 'IDEMPOTENCY_KEY_REUSE') {
           return new IdempotencyKeyReuseError(error.message, error, context);

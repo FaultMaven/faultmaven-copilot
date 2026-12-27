@@ -52,10 +52,6 @@ export async function getCurrentUser(): Promise<UserProfile> {
     credentials: 'include'
   });
 
-  if (!response.ok) {
-    throw await createHttpErrorFromResponse(response);
-  }
-
   return response.json();
 }
 
