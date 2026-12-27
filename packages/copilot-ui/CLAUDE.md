@@ -302,8 +302,9 @@ active case. Limits: a resend over an hour after the create committed, or after
 one of the server's own exceptions (core `api/middleware/idempotency.py`), makes
 a second case; a side panel closed and opened again has lost its keys; a message
 create that committed, then an upload, leaves one empty case; a create whose 2xx
-is always unreadable repeats until New Case; and if the case is used from
-another tab before this one resends, the resend lands in it. The composer's
+is always unreadable repeats until another chat starts or a case is opened; and
+if the case is used from another tab before this one resends, the resend lands
+in it. The composer's
 typed and staged input belongs to a case (#339): `UnifiedInputBar` resets when
 another case opens, except where `isSameComposerCase`
 (`lib/state/composer-case.ts`) says it is the same case: an optimistic id
