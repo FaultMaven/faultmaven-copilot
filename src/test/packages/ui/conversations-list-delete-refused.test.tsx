@@ -1,8 +1,7 @@
 /**
  * A delete refused by the delete gate (contract 14.14.0, faultmaven#2096) cleared
  * nothing, so the case stays listed under the refusal's own message. Drives the
- * real `deleteCase`, so both error shapes are real: the enriched `Error`, and the
- * `HttpError` after a credential refresh, which the duplicate branch used to hide.
+ * real `deleteCase`, with and without a credential refresh before the refusal.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
@@ -34,12 +33,17 @@ const REFRESH_FAILED = "Couldn't refresh the list.";
 const BUSY = "This case can't be deleted while FaultMaven is still working on it. Try again in a moment.";
 const UNAVAILABLE = "This case couldn't be deleted just now. Try again in a moment.";
 
+const DUPLICATE = 'Duplicate request detected.';
+
 const wire = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   ({ ok: status < 300, status, statusText: '', headers: new Headers(headers), json: async () => body });
 
 /** The DELETE answers `code` as the API does, once `gate` settles; after a refresh, a 401 comes first. */
 function routeDelete(status: number, code: string, afterRefresh: boolean, gate: Promise<unknown> = Promise.resolve()) {
-  const refusal = wire(status, { detail: { error: { code, message: 'Nothing was deleted.' } } }, { 'x-error-code': code, 'Retry-After': '5' });
+  const body = code === 'DUPLICATE_REQUEST'
+    ? { error: code, message: DUPLICATE, retry_after: 5 } // the protection middleware's shape
+    : { detail: { error: { code, message: 'Nothing was deleted.' } } };
+  const refusal = wire(status, body, { 'x-error-code': code, 'Retry-After': '5' });
   const answers = afterRefresh ? [wire(401, { detail: 'token expired' }), refusal] : [refusal];
   fetchWithTimeout.mockImplementation((url: string, init: RequestInit = {}) =>
     url === `${BASE}/api/v1/cases/c-mine` && init.method === 'DELETE'
@@ -75,7 +79,7 @@ const REFUSALS = [
   { status: 409, code: 'CASE_WORK_IN_PROGRESS', message: BUSY },
   { status: 503, code: 'CASE_DELETE_UNAVAILABLE', message: UNAVAILABLE },
 ].flatMap((r) => [false, true].map((afterRefresh) =>
-  ({ ...r, afterRefresh, shape: afterRefresh ? 'after a credential refresh (HttpError)' : 'the common path' })));
+  ({ ...r, afterRefresh, shape: afterRefresh ? 'after a credential refresh' : 'the common path' })));
 
 describe('ConversationsList — a delete the gate refused', () => {
   it.each(REFUSALS)('$status $code, $shape: keeps the case listed and says why', async ({ status, code, message, afterRefresh }) => {
@@ -87,7 +91,7 @@ describe('ConversationsList — a delete the gate refused', () => {
     expect(screen.getByText(message)).toBeInTheDocument();
     expect(screen.queryByText(/recently deleted|Failed to delete case/)).toBeNull();
 
-    // Past the duplicate branch's 3 s and the message's 5 s: never hidden.
+    // Past the message's 5 s: never hidden.
     await advance(5000);
     expect(screen.getByText(TITLE)).toBeInTheDocument();
     expect(screen.queryByText(message)).toBeNull();
@@ -186,14 +190,12 @@ describe('ConversationsList — a delete the gate refused', () => {
     expect(listedTitles()).toEqual([TITLE, OTHER.title]);
   });
 
-  it('a DUPLICATE_REQUEST 409 after a refresh keeps today’s duplicate branch: hidden, then re-read', async () => {
-    routeDelete(409, 'DUPLICATE_REQUEST', true);
+  it.each([false, true])('a DUPLICATE_REQUEST 409 (after a credential refresh: %s) says what the server said and reloads the list', async (afterRefresh) => {
+    routeDelete(409, 'DUPLICATE_REQUEST', afterRefresh);
     await deleteMine();
-    expect(screen.queryByText(TITLE)).toBeNull();
-    expect(screen.getByText('This case was recently deleted or is already being processed. Refreshing...')).toBeInTheDocument();
-    const listReads = getUserCases.mock.calls.length;
-    await advance(3000);
-    expect(getUserCases).toHaveBeenCalledTimes(listReads + 1);
+    expect(screen.getByText(`Failed to delete case: ${DUPLICATE}`)).toBeInTheDocument();
+    expect(getUserCases).toHaveBeenCalledTimes(2);
+    expect(listedTitles()).toEqual([TITLE, OTHER.title]);
   });
 });
 

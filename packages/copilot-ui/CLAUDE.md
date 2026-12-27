@@ -36,6 +36,10 @@ This file holds the rules that constrain code *inside* the package.
   (5 s doubling to 60 s, ±20 %) within its budget, and ends with it when the
   budget runs out; the re-refusal ends the poll at once. A keyed turn keeps
   its retry cap for both (faultmaven#2348).
+- **One shape for a refusal** (faultmaven#3227). Every other non-OK answer is
+  thrown by `refusalError`, also on the retry after `'refreshed'`: `status`,
+  `retryAfter`, the body on `response.data`, `x-error-code` on `headers` (not on
+  a 429). A returned `Response` is OK: callers have no `!response.ok` branch.
 - **The host's reason for no token** (`accessToken()`, `lib/api/fetch-utils.ts`):
   `AuthenticationError`, `SessionSwitchedError` and `CredentialUnavailableError`
   (the session is kept, with no credential right now) propagate and the
@@ -130,7 +134,7 @@ so up to about 26 or 78 over the 660 s fallback with no upload; another
 deadline fits more reads or fewer) ·
 `TimeoutError`, `ServerError`, `CaseVersionConflictError`,
 `CaseWorkInProgressError`, `CaseDeleteUnavailableError`,
-`UnknownError` manual_retry · `ValidationError` user_fix_required ·
+`RequestInProgressError`, `UnknownError` manual_retry · `ValidationError` user_fix_required ·
 `QuotaExhaustedError`, `TurnReplayUnavailableError`, `CaseTerminalError`,
 `CaseDeleteInProgressError` graceful_degradation ·
 `IdempotencyKeyReuseError` manual_retry (under a fresh key) ·
@@ -142,6 +146,9 @@ another user's, so the request was not sent and nothing ends; never
 
 **A 409 is told apart by `x-error-code`** (contracts 12.2.0, 12.3.0): `TURN_IN_PROGRESS`
 → `TurnInProgressError` (`Retry-After` clamped to [1, 60] s, 2 s when absent);
+`IDEMPOTENCY_REQUEST_IN_PROGRESS` (15.14.0, any other keyed POST; here the
+create) → `RequestInProgressError` (ambiguous, never auto-retried: the list
+reloads and the resend carries the same key, see "Optimistic ids");
 `IDEMPOTENCY_KEY_REUSE` → `IdempotencyKeyReuseError` (a client defect, never
 auto-retried; the manual Retry rotates the key); `IDEMPOTENCY_REPLAY_UNAVAILABLE`
 → `TurnReplayUnavailableError` (the turn committed: the bubble says it was
@@ -160,7 +167,8 @@ closed case is still answered, so it never meets this); `CASE_DELETE_IN_PROGRESS
 the turn route's → `CaseDeleteInProgressError` (contract 14.14.0: a delete of the
 case is running and nothing ran; both turn hooks handle it as `CaseTerminalError`,
 and also re-read the sidebar through `reloadDrivenCaseList` and tell the host
-through `onCaseChanged`, which re-reads the case (the Dashboard's page). Either
+through `onCaseChanged`, which re-reads the case (the Dashboard's page). Title
+generation (15.11.0) reads both back too, and says `CASE_DELETING_NOTICE`. Either
 read can land before the delete commits; one after it meets the 404 below and
 closes the case. A read during the delete says `deleting: true` (contract
 14.15.0, #401): `readCaseBack` alone writes `deletingCaseIds` (lists carry no
@@ -211,9 +219,9 @@ refusals (14.14.0) clear nothing: 409 `CASE_WORK_IN_PROGRESS` →
 re-inserts only the refused row, in its place, before the reload (unless a list
 was stored since the delete began), and shows the class's message. The list's
 own error follows the message when the reload did not store the list; after
-5 s only the message goes. It reads another 409 as
-a duplicate delete only when it arrives as an `HttpError` (after a credential
-refresh); on the common path any other 409 takes the generic failure branch.
+5 s only the message goes. Any other 409 (a duplicate delete's
+`DUPLICATE_REQUEST`) takes the generic failure branch: the server's text and a
+reloaded list.
 This client never calls
 `POST /cases/{id}/close`: closing is a `status_transition` turn.
 `authenticatedFetch` carries `retryAfter` (seconds) on every non-OK, and
@@ -279,7 +287,24 @@ active id when it starts, and its completion reconciles the id everywhere but
 moves the active pointer and row to the real case (or rolls a failure back) only
 while the active case is still THAT id. A user who opened another case, or
 another new chat, meanwhile stays there; the new case reaches the sidebar
-through `reloadDrivenCaseList` whether or not its turn commits. The composer's
+through `reloadDrivenCaseList` whether or not its turn commits.
+**The create's key** (faultmaven#3227, `createLazyCase`) belongs to the new
+chat, not to the send. There is one current new chat, with one
+`Idempotency-Key` per path (the bodies differ and the server fingerprints
+them); a create works on the chat it started in, however late it ends. The key
+survives every failure, an unreadable 2xx included, so a resend replays the case
+the first create may have made; only `IDEMPOTENCY_KEY_REUSE` drops it, on that
+path. The chat and its keys end when the user or a host starts a new one
+(`startNewChat`), a case is opened (`handleCaseSelect`, except the chat's own
+pending `opt_case_*`), a create of it succeeds, or the session changes. A failed
+create reopens the SAME chat: never end one on `hasUnsavedNewChat` or a null
+active case. Limits: a resend over an hour after the create committed, or after
+one of the server's own exceptions (core `api/middleware/idempotency.py`), makes
+a second case; a side panel closed and opened again has lost its keys; a message
+create that committed, then an upload, leaves one empty case; a create whose 2xx
+is always unreadable repeats until another chat starts or a case is opened; and
+if the case is used from another tab before this one resends, the resend lands
+in it. The composer's
 typed and staged input belongs to a case (#339): `UnifiedInputBar` resets when
 another case opens, except where `isSameComposerCase`
 (`lib/state/composer-case.ts`) says it is the same case: an optimistic id

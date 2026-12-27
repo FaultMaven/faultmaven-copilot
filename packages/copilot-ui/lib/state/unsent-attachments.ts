@@ -15,7 +15,7 @@
  * error status says "were not added".
  */
 import { ErrorClassifier } from '../errors/classifier';
-import { AuthenticationError, NetworkError, ProviderTimedOutError, TimeoutError, TurnInProgressError, TurnNotSentError, TurnTimedOutError, type UserFacingError } from '../errors/types';
+import { AuthenticationError, NetworkError, ProviderTimedOutError, RequestInProgressError, TimeoutError, TurnInProgressError, TurnNotSentError, TurnTimedOutError, type UserFacingError } from '../errors/types';
 
 /** Statuses a gateway answers on the API's behalf; the turn may still commit. */
 const GATEWAY_STATUSES = new Set([502, 504]);
@@ -48,15 +48,17 @@ export interface UnsentTurn {
  * Whether a failure leaves it unknown if the turn committed. Classified once,
  * here. A gateway status (502, 504) is ambiguous: the proxy gave up on the API,
  * which may still commit the turn. Any other received HTTP error status is
- * definite, except a 409 TURN_IN_PROGRESS, which says the turn is still
- * running. Without a status, a network or timeout error is ambiguous, and
- * anything else (a client-side rejection before sending) is definite.
+ * definite, except a 409 TURN_IN_PROGRESS or IDEMPOTENCY_REQUEST_IN_PROGRESS,
+ * which says the request may still be running. Without a status, a network or
+ * timeout error is ambiguous, and anything else (a client-side rejection before
+ * sending) is definite.
  */
 export function isAmbiguousFailure(error: unknown): boolean {
   const classified = ErrorClassifier.classify(error);
   // A 409 TURN_IN_PROGRESS is a received status, but its whole content is
   // that the turn is still running and may yet commit (contract 12.2.0).
-  if (classified instanceof TurnInProgressError) return true;
+  // So is a create's 409 IDEMPOTENCY_REQUEST_IN_PROGRESS (15.14.0).
+  if (classified instanceof TurnInProgressError || classified instanceof RequestInProgressError) return true;
   // A CODED 504 (contract 12.4.0) is the API's own answer that nothing was
   // committed, however it is a timeout: definite, not ambiguous.
   if (classified instanceof TurnTimedOutError || classified instanceof ProviderTimedOutError) return false;

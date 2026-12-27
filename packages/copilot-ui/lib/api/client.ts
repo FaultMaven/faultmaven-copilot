@@ -109,6 +109,74 @@ export async function authenticatedFetchWithRetry(
 }
 
 /**
+ * The one error a non-OK answer becomes (a 401 aside), on the first request and
+ * on the retry after a credential refresh alike (faultmaven#3227): its status,
+ * the server's text and body, `x-error-code` and `Retry-After`.
+ */
+async function refusalError(response: Response): Promise<Error> {
+  // Handle 429 Rate Limit - extract retry-after and throw special error
+  if (response.status === 429) {
+    const retryAfter = response.headers.get('Retry-After') || response.headers.get('retry-after');
+    const retryAfterSeconds = retryAfter ? parseInt(retryAfter, 10) : 60;
+
+    const errorData = await response.json().catch(() => ({ detail: 'Rate limit exceeded' }));
+    const error: any = new Error(errorBodyText(errorData) || `Rate limit exceeded. Please try again in ${retryAfterSeconds} seconds.`);
+    error.name = 'RateLimitError';
+    error.status = 429;
+    error.retryAfter = retryAfterSeconds;
+    error.response = { data: errorData };
+
+    log.warn(`Rate limit exceeded, retry after ${retryAfterSeconds}s`);
+    return error;
+  }
+
+  // The HTTP status is what the classifier reads first.
+  const errorData = await response.json().catch(() => ({ detail: 'Unknown error' }));
+  const error: any = new Error(errorBodyText(errorData) || `HTTP ${response.status}`);
+  error.name = 'HTTPError';
+  error.status = response.status;
+  error.response = { data: errorData };
+  // Preserve the backend's typed error code so the classifier can map it
+  // independently of status (e.g. x-error-code: QUOTA_EXHAUSTED → billing),
+  // and the version pair a CASE_VERSION_CONFLICT carries.
+  // Guard against responses/mocks that omit a real Headers object.
+  if (response.headers && typeof response.headers.get === 'function') {
+    const signals: Record<string, string> = {};
+    for (const name of ['x-error-code', 'x-expected-version', 'x-actual-version']) {
+      const value = response.headers.get(name);
+      if (value) signals[name] = value;
+    }
+    if (Object.keys(signals).length > 0) error.headers = signals;
+    // Retry-After in seconds, on every non-OK as on the 429 above: a 409
+    // TURN_IN_PROGRESS names the seconds left on the running turn, and a
+    // coded 504 (REQUEST_TIMEOUT, LLM_TIMEOUT) carries one too.
+    const retryAfter = response.headers.get('Retry-After');
+    const retryAfterSeconds = retryAfter ? parseInt(retryAfter, 10) : NaN;
+    if (Number.isFinite(retryAfterSeconds)) error.retryAfter = retryAfterSeconds;
+  }
+  return error;
+}
+
+/**
+ * The headers a request goes out with, on the first request and on the retry
+ * after a credential refresh alike (faultmaven#3565): the host's, then the
+ * caller's.
+ */
+async function requestHeaders(options: RequestInit): Promise<Record<string, string>> {
+  const headers = (await getAuthHeaders()) as Record<string, string>;
+
+  // IMPORTANT: For binary data (FormData, Blob, File, ArrayBuffer), we must NOT set Content-Type
+  const { body } = options;
+  const isBinaryData = body instanceof FormData ||
+                      body instanceof Blob ||
+                      body instanceof ArrayBuffer ||
+                      body instanceof Uint8Array;
+  if (isBinaryData) delete headers['Content-Type'];
+
+  return { ...headers, ...((options.headers || {}) as Record<string, string>) };
+}
+
+/**
  * The one retry after a host said it refreshed the credential.
  *
  * A separate entry point rather than a flag, because what must NOT happen is a
@@ -120,12 +188,8 @@ async function authenticatedFetchAfterRefresh(
   options: RequestInit,
   timeoutMs: number,
 ): Promise<Response> {
-  const headers = await getAuthHeaders();
-  const response = await fetchWithTimeout(
-    url,
-    { ...options, headers: { ...headers, ...(options.headers || {}) } },
-    timeoutMs,
-  );
+  const headers = await requestHeaders(options);
+  const response = await fetchWithTimeout(url, { ...options, headers }, timeoutMs);
 
   // Still rejected, with a credential the host renewed moments ago. It
   // surfaces rather than going back round to the host. Not as a sign-out: the
@@ -133,6 +197,7 @@ async function authenticatedFetchAfterRefresh(
   if (response.status === 401) {
     throw new CredentialUnavailableError('The renewed credential was refused');
   }
+  if (!response.ok) throw await refusalError(response);
   return response;
 }
 
@@ -142,23 +207,7 @@ export async function authenticatedFetch(
   timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS
 ): Promise<Response> {
   try {
-    const headers = await getAuthHeaders();
-
-    // IMPORTANT: For binary data (FormData, Blob, File, ArrayBuffer), we must NOT set Content-Type
-    const isBinaryData = options.body instanceof FormData ||
-                        options.body instanceof Blob ||
-                        options.body instanceof File ||
-                        options.body instanceof ArrayBuffer ||
-                        (options.body && (options.body as any) instanceof Uint8Array);
-
-    if (isBinaryData) {
-      delete (headers as any)['Content-Type'];
-    }
-
-    const mergedHeaders = {
-      ...headers,
-      ...(options.headers || {})
-    };
+    const mergedHeaders = await requestHeaders(options);
 
     // Did we actually attach a credential? getAuthHeaders returns no
     // Authorization header when the host could not produce a token and could
@@ -222,49 +271,7 @@ export async function authenticatedFetch(
       return await authenticatedFetchAfterRefresh(url, options, timeoutMs);
     }
 
-    // Handle 429 Rate Limit - extract retry-after and throw special error
-    if (response.status === 429) {
-      const retryAfter = response.headers.get('Retry-After') || response.headers.get('retry-after');
-      const retryAfterSeconds = retryAfter ? parseInt(retryAfter, 10) : 60;
-
-      const errorData = await response.json().catch(() => ({ detail: 'Rate limit exceeded' }));
-      const error: any = new Error(errorBodyText(errorData) || `Rate limit exceeded. Please try again in ${retryAfterSeconds} seconds.`);
-      error.name = 'RateLimitError';
-      error.status = 429;
-      error.retryAfter = retryAfterSeconds;
-      error.response = { data: errorData };
-
-      log.warn(`Rate limit exceeded, retry after ${retryAfterSeconds}s`);
-      throw error;
-    }
-
-    // Enrich non-OK responses with HTTP status for error classification
-    if (!response.ok) {
-      const errorData = await response.json().catch(() => ({ detail: 'Unknown error' }));
-      const error: any = new Error(errorBodyText(errorData) || `HTTP ${response.status}`);
-      error.name = 'HTTPError';
-      error.status = response.status;
-      error.response = { data: errorData };
-      // Preserve the backend's typed error code so the classifier can map it
-      // independently of status (e.g. x-error-code: QUOTA_EXHAUSTED → billing),
-      // and the version pair a CASE_VERSION_CONFLICT carries.
-      // Guard against responses/mocks that omit a real Headers object.
-      if (response.headers && typeof response.headers.get === 'function') {
-        const signals: Record<string, string> = {};
-        for (const name of ['x-error-code', 'x-expected-version', 'x-actual-version']) {
-          const value = response.headers.get(name);
-          if (value) signals[name] = value;
-        }
-        if (Object.keys(signals).length > 0) error.headers = signals;
-        // Retry-After in seconds, on every non-OK as on the 429 above: a 409
-        // TURN_IN_PROGRESS names the seconds left on the running turn, and a
-        // coded 504 (REQUEST_TIMEOUT, LLM_TIMEOUT) carries one too.
-        const retryAfter = response.headers.get('Retry-After');
-        const retryAfterSeconds = retryAfter ? parseInt(retryAfter, 10) : NaN;
-        if (Number.isFinite(retryAfterSeconds)) error.retryAfter = retryAfterSeconds;
-      }
-      throw error;
-    }
+    if (!response.ok) throw await refusalError(response);
 
     return response;
   } catch (error) {

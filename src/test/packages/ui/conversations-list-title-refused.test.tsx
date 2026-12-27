@@ -5,6 +5,8 @@
  * `CASE_NOT_DRIVER`. The row read back says which: a gone case closes and
  * leaves the list, a handed-off one leaves the list and turns read-only, and
  * the status line says what was found instead of the server's "access denied".
+ * A 409 `CASE_DELETE_IN_PROGRESS` is handled as the turn hooks handle it
+ * (faultmaven#3227): it used to show the server's text and re-read nothing.
  * Real case service down to `fetchWithTimeout`.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -15,6 +17,7 @@ import { useAppStore } from '@faultmaven/copilot-ui/lib/state/store';
 import { setApiTransport } from '@faultmaven/copilot-ui/lib/api/transport';
 import { setHostStore } from '@faultmaven/copilot-ui/lib/host-store';
 import { caseCacheManager } from '@faultmaven/copilot-ui/lib/cache/case-cache';
+import { bumpEpoch } from '@faultmaven/copilot-ui/lib/state/session-epoch';
 import { createStubHost } from '../../support/host';
 
 vi.mock('@faultmaven/copilot-ui/lib/utils/logger', () => ({
@@ -101,5 +104,34 @@ describe('a title generation refused for the case itself', () => {
     await generateTitle();
     expect(screen.getByText('Not enough context')).toBeInTheDocument();
     expect(fetchWithTimeout.mock.calls.filter(([u, i]) => u.endsWith('/cases/c-mine') && (i?.method ?? 'GET') === 'GET')).toHaveLength(0);
+  });
+
+  const deleting = () => wire(409, { detail: 'refused' }, { 'x-error-code': 'CASE_DELETE_IN_PROGRESS' });
+  const DELETING = 'This case is being deleted, so nothing more can be added to it.';
+  const reads = () => fetchWithTimeout.mock.calls.filter(([u, i]) => u.endsWith('/cases/c-mine') && (i?.method ?? 'GET') === 'GET');
+
+  it.each([
+    { open: 'c-mine', name: 'the open case' },
+    { open: 'c-other', name: 'a case that is not open' },
+  ])('409 CASE_DELETE_IN_PROGRESS on $name: read back, the list reloaded, the deleting notice', async ({ open }) => {
+    useAppStore.setState({ activeCaseId: open, activeCase: { ...ROW, case_id: open } as never, deletingCaseIds: {} });
+    titleAnswer = deleting();
+    readAnswer = wire(200, { ...ROW, deleting: true });
+    const reloads = await generateTitle();
+    expect(screen.getByText(DELETING)).toBeInTheDocument();
+    expect(reads()).toHaveLength(1);
+    expect(reloads()).toBe(1);
+    expect(useAppStore.getState().deletingCaseIds).toEqual({ 'c-mine': true });
+    expect(useAppStore.getState().activeCaseId).toBe(open);
+    useAppStore.getState().stopDeletingRereads();
+  });
+
+  it('409 CASE_DELETE_IN_PROGRESS after the session changed writes nothing', async () => {
+    titleAnswer = { ...deleting(), json: async () => { bumpEpoch(); return { detail: 'refused' }; } };
+    const reloads = await generateTitle();
+    expect(screen.queryByText(DELETING)).toBeNull();
+    expect(screen.queryByText('refused')).toBeNull();
+    expect(reads()).toHaveLength(0);
+    expect(reloads()).toBe(0);
   });
 });

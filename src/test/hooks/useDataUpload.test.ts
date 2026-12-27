@@ -985,7 +985,7 @@ describe('useDataUpload — a submission that never reached a case says what was
     expect(third).not.toBe(keys[0]);
   });
 
-  it('a definite create failure does not pin its key', async () => {
+  it('a definite create failure keeps its key too: the resend is of the same new chat', async () => {
     (api.createCase as any)
       .mockRejectedValueOnce(Object.assign(new Error('boom'), { status: 500 }))
       .mockRejectedValueOnce(Object.assign(new Error('boom'), { status: 500 }));
@@ -993,7 +993,7 @@ describe('useDataUpload — a submission that never reached a case says what was
     await act(async () => { await result.current.handleTurnSubmit({ files: [file('a.log')] }); });
     await act(async () => { await result.current.handleTurnSubmit({ files: [file('a.log')] }); });
     const keys = (api.createCase as any).mock.calls.map((c: any[]) => c[1].idempotencyKey);
-    expect(keys[1]).not.toBe(keys[0]);
+    expect(keys[1]).toBe(keys[0]);
   });
 
   it('a throw before dispatch names the file, reports sent: false and leaves no orphan rows', async () => {

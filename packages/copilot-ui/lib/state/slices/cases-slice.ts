@@ -25,6 +25,7 @@ import { ownedStorage } from '../../owned-storage';
 import { CaseNotFoundError } from '../../errors/types';
 import { ErrorClassifier } from '../../errors/classifier';
 import { reloadDrivenCaseList } from '../case-list-reload';
+import { endNewChat, endNewChatUnlessItClaimed } from '../lazy-case';
 import { nextDeletingReread } from '../../cases/deleting';
 
 /**
@@ -92,6 +93,11 @@ export interface CasesSlice {
   setTitleSources: (updater: Record<string, 'user' | 'backend' | 'system'> | ((prev: Record<string, 'user' | 'backend' | 'system'>) => Record<string, 'user' | 'backend' | 'system'>)) => void;
   setPinnedCases: (pinned: Set<string>) => void;
   togglePinnedCase: (caseId: string) => void;
+  /**
+   * The user, or the host for them, starts a new chat. Not for a create that
+   * failed: that reopens the SAME chat, which keeps its keys (`abandonLazyCase`).
+   */
+  startNewChat: () => void;
   handleCaseSelect: (caseId: string) => void;
   /**
    * Read the case's messages past the committed local rows and merge them
@@ -287,7 +293,15 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
       });
     },
 
+    startNewChat: () => {
+      endNewChat();
+      set({ activeTab: 'copilot', activeCaseId: null, activeCase: null, hasUnsavedNewChat: true });
+    },
+
     handleCaseSelect: (caseId) => {
+      // The one place a case is opened. The user may use the very case the new
+      // chat's create made, and a later new chat must not be given it.
+      endNewChatUnlessItClaimed(caseId);
       get().setActiveCaseId(caseId);
       set({ hasUnsavedNewChat: false, activeTab: 'copilot' });
 

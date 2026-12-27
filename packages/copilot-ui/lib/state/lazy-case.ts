@@ -19,12 +19,16 @@
  * only its own pointer.
  *
  * Shared by the two turn-sending paths (message and upload), which each send
- * their own create request.
+ * their own create request through `createLazyCase`.
  */
+import { createCase, type CreateCaseRequest } from '../api';
+import { IdempotencyKeyReuseError, RequestInProgressError } from '../errors/types';
 import type { UserCase } from '../../types/case';
 import { idMappingManager, OptimisticIdGenerator } from '../optimistic';
 import { createLogger } from '../utils/logger';
+import { resilientOperation } from '../utils/resilient-operation';
 import { reloadDrivenCaseList } from './case-list-reload';
+import { getEpoch } from './session-epoch';
 import { useAppStore } from './store';
 
 const log = createLogger('lazy-case');
@@ -53,6 +57,60 @@ export function claimLazyCase(): string {
   void store.setActiveCaseId(optimisticId);
   store.setHasUnsavedNewChat(false);
   return optimisticId;
+}
+
+type LazyCreatePath = 'message' | 'upload';
+
+/**
+ * A new chat: the `Idempotency-Key` of each path's create (two, since the
+ * bodies differ and the server fingerprints them) and the optimistic ids it
+ * claimed. A create that fails may still have made the case, so every resend in
+ * the chat carries the path's key and replays it (faultmaven#3227).
+ */
+interface NewChat {
+  epoch: number;
+  keys: Partial<Record<LazyCreatePath, string>>;
+  claimed: Set<string>;
+}
+const freshChat = (): NewChat => ({ epoch: getEpoch(), keys: {}, claimed: new Set() });
+
+/** The chat the next create starts in. A create writes only to the one it started in, however late it ends. */
+let currentChat = freshChat();
+
+/** The current new chat is over: the next create starts another, with keys of its own. */
+export function endNewChat(): void {
+  currentChat = freshChat();
+}
+
+/** `caseId` was opened, which ends the new chat unless it is that chat's own pending case. */
+export function endNewChatUnlessItClaimed(caseId: string): void {
+  if (!currentChat.claimed.has(caseId)) endNewChat();
+}
+
+/** Create the case claimed as `optimisticId`, under its new chat's key for `path`, or that id if it has none. */
+export async function createLazyCase(
+  path: LazyCreatePath,
+  optimisticId: string,
+  request: CreateCaseRequest,
+): Promise<UserCase> {
+  if (currentChat.epoch !== getEpoch()) endNewChat();
+  const chat = currentChat;
+  chat.claimed.add(optimisticId);
+  const key = (chat.keys[path] ??= optimisticId);
+  try {
+    const newCase = await resilientOperation({
+      operation: () => createCase(request, { idempotencyKey: key }),
+      context: { operation: 'case_create', metadata: { optimisticId } },
+      // Safe to retry a network failure: every attempt carries the one key.
+      idempotent: true,
+    });
+    if (currentChat === chat) endNewChat();
+    return newCase;
+  } catch (error) {
+    // The server refuses this key until it forgets it: the chat needs another.
+    if (error instanceof IdempotencyKeyReuseError && chat.keys[path] === key) delete chat.keys[path];
+    throw error;
+  }
 }
 
 /**
@@ -121,14 +179,17 @@ export async function landLazyCase(optimisticId: string, newCase: UserCase, epoc
 }
 
 /**
- * The create for `optimisticId` failed: no mapping exists, and an active id
- * left on it would make the next submit POST a turn against an optimistic id.
- * Clear it (which also removes `faultmaven_current_case`) and reopen the new
- * chat composer, but only while the panel still shows it.
+ * The create for `optimisticId` failed with `error`: no mapping exists, and an
+ * active id left on it would make the next submit POST a turn against an
+ * optimistic id. Clear it (which also removes `faultmaven_current_case`) and
+ * reopen the new chat composer, but only while the panel still shows it. An
+ * earlier try that may still be running may make the case: the list is reloaded.
  */
-export async function abandonLazyCase(optimisticId: string): Promise<void> {
+export async function abandonLazyCase(optimisticId: string, error: unknown, epoch: number): Promise<void> {
   const store = useAppStore.getState();
-  if (store.activeCaseId !== optimisticId) return;
-  await store.setActiveCaseId(null);
-  store.setHasUnsavedNewChat(true);
+  if (store.activeCaseId === optimisticId) {
+    await store.setActiveCaseId(null);
+    store.setHasUnsavedNewChat(true);
+  }
+  if (error instanceof RequestInProgressError) void reloadDrivenCaseList(epoch);
 }

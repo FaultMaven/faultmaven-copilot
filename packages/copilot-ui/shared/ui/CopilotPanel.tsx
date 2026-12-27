@@ -302,12 +302,7 @@ function CopilotPanelContent({
       // The same state "+ New Case" produces, which is the point: a host asking
       // for a new investigation gets the composer the button gets, not a
       // near-miss of it.
-      useAppStore.setState({
-        activeTab: 'copilot',
-        activeCaseId: null,
-        activeCase: null,
-        hasUnsavedNewChat: true,
-      });
+      useAppStore.getState().startNewChat();
       log.info('Host opened the panel on a new investigation');
     } else {
       useAppStore.getState().handleCaseSelect(initialCase.caseId);
@@ -488,12 +483,7 @@ function CopilotPanelContent({
 
   const handleNewChatFromNav = () => {
     log.debug('Setting up new chat from nav');
-    useAppStore.setState({
-      activeTab: 'copilot',
-      activeCaseId: null,
-      activeCase: null,
-      hasUnsavedNewChat: true
-    });
+    useAppStore.getState().startNewChat();
   };
 
   // Stable identity: it reaches every assistant row's renderer, which is

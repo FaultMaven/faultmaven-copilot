@@ -19,9 +19,10 @@
  * not already re-read the list for (`turn-case-state.ts`, #321, #333): a bare
  * reload is served the cached page, which predates what the turn changed; and
  * a lazy case-create's completion, so the new case is listed even when the user
- * opened another one meanwhile (#334); and a turn refused because a delete of
- * its case is running (`CASE_DELETE_IN_PROGRESS`, both turn hooks), whose
- * re-read can land before the delete commits; and `refreshActiveCase` when the
+ * opened another one meanwhile (#334); and a create the server says may still
+ * be running (faultmaven#3227); and a turn refused because a delete of
+ * its case is running (`CASE_DELETE_IN_PROGRESS`, both turn hooks and title
+ * generation), whose re-read can land before the delete commits; and `refreshActiveCase` when the
  * case is gone (a 404, #384), the one fact about a case that needs no host to
  * judge it (in the Dashboard, a host with no sidebar, nothing reads the list).
  * Whether the user still DRIVES a case is the host's question, so

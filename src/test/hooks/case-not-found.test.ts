@@ -177,7 +177,7 @@ describe('a turn on a case that answers 404 (#384)', () => {
       expect(await stub.store.get(['faultmaven_current_case'])).toEqual({});
     });
 
-  it('a 404 arriving as an HttpError (after a credential refresh) reads the same', async () => {
+  it('a 404 on the retry after a credential refresh reads the same', async () => {
     refreshOn401 = 'refreshed';
     turnAnswers = [wire(401, { detail: 'token expired' }), wire(404, GONE)];
     await submit(PATHS[0].render);

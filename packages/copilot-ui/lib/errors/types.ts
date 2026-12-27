@@ -648,6 +648,25 @@ export class TurnInProgressError extends UserFacingError implements ServerDirect
 }
 
 /**
+ * 409 `x-error-code: IDEMPOTENCY_REQUEST_IN_PROGRESS` (contract 15.14.0), on a
+ * keyed POST other than a turn: an earlier request under this key may still be
+ * running and may commit, so it is ambiguous (`isAmbiguousFailure`) and a resend
+ * carries the same key. Never auto-retried: the server has already waited.
+ */
+export class RequestInProgressError extends UserFacingError {
+  readonly name: string = 'RequestInProgressError';
+  readonly userTitle = 'Still Working';
+  readonly userMessage = 'An earlier try may still be running on the server.';
+  readonly userAction = 'Try again in a moment.';
+  readonly category: ErrorCategory = 'timeout';
+  readonly recovery: RecoveryStrategy = 'manual_retry';
+
+  getDisplayOptions(): ErrorDisplayOptions {
+    return { displayType: 'toast', duration: 10000, dismissible: true, icon: 'warning' };
+  }
+}
+
+/**
  * 409 `x-error-code: IDEMPOTENCY_KEY_REUSE` (contract 12.2.0): this
  * `Idempotency-Key` already named a DIFFERENT turn on this case. The key is
  * minted per turn (`aiMessageId`), so this is a client defect: the same key
@@ -778,7 +797,7 @@ export class CaseDeleteUnavailableError extends UserFacingError {
 
 /**
  * 409 `x-error-code: CASE_DELETE_IN_PROGRESS` on the turn route (contract
- * 14.14.0): a delete of the case is running and nothing of the turn ran. As
+ * 14.14.0) and title generation (15.11.0): a delete of the case is running and nothing of the turn ran. As
  * `CaseTerminalError`, no retry and no Retry; the caller reads the case back.
  */
 export class CaseDeleteInProgressError extends UserFacingError {

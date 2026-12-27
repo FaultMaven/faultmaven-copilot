@@ -192,9 +192,8 @@ export async function createHttpErrorFromResponse(response: Response): Promise<H
       // text in `message` — that is the shape of every 429 (rate limiting) and
       // the 409/503 from deduplication. Reading only `detail` degraded all of
       // them to "HTTP 429: Too Many Requests" and dropped the retry guidance
-      // with it (fm#994). This path is not a niche one: `heartbeatSession`
-      // deliberately bypasses `authenticatedFetch`, and the auth, case,
-      // knowledge and session services all throw through here.
+      // with it (fm#994). The callers are the requests that bypass
+      // `authenticatedFetch`: the session heartbeat and the extension's logout.
       //
       // `errorBodyText` returns a string or nothing, so a 422's *array* of
       // field errors never lands here: that is structured data, not a message,
