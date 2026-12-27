@@ -70,7 +70,7 @@ import { setHostEndpoints } from '@faultmaven/copilot-ui/lib/host-endpoints';
 import { afterAll as _afterAll, beforeEach as _beforeEach } from 'vitest';
 import { settleStoreSave } from './support/settle-store-save';
 
-// Registered before any hook of the test file, so it runs after all of them.
+// Registered before the test file's own `afterAll` hooks, so it runs after them.
 _afterAll(settleStoreSave);
 
 _beforeEach(() => {
