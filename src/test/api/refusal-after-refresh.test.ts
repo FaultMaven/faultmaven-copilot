@@ -77,3 +77,35 @@ describe('a refusal on the retry after a credential refresh', () => {
     expect(poll).toHaveLength(0);
   });
 });
+
+describe('the request on the retry after a credential refresh', () => {
+  const sent = () => fetchWithTimeout.mock.calls.map(([, init]) => init as RequestInit & { headers: Record<string, string> });
+
+  it.each([
+    ['a form', () => { const form = new FormData(); form.append('query', 'why?'); return form; }],
+    ['a blob', () => new Blob(['x'])],
+    ['bytes', () => new Uint8Array([1])],
+  ])('sends %s with no Content-Type of its own, as the first request does', async (_name, make) => {
+    const body = make();
+    answers(expired(), wire(200, {}));
+    await authenticatedFetch('http://localhost:8090/x', { method: 'POST', body, headers: { 'Idempotency-Key': 'k1' } });
+
+    expect(sent()).toHaveLength(2);
+    for (const { headers, body: sentBody } of sent()) {
+      expect(Object.keys(headers).map((k) => k.toLowerCase())).not.toContain('content-type');
+      expect(headers['Idempotency-Key']).toBe('k1');
+      expect(sentBody).toBe(body);
+    }
+  });
+
+  it('still says a JSON body is JSON, and carries the renewed credential', async () => {
+    const tokens = ['old', 'new'];
+    setApiTransport({ baseUrl: async () => 'http://localhost:8090', accessToken: async () => tokens.shift() ?? 'new', sessionId: async () => null,
+      clearSession: async () => undefined, onUnauthorized: async () => 'refreshed' as const });
+    answers(expired(), wire(200, {}));
+    await authenticatedFetch('http://localhost:8090/x', { method: 'POST', body: '{}' });
+
+    expect(sent().map(({ headers }) => headers['Content-Type'])).toEqual(['application/json', 'application/json']);
+    expect(sent().map(({ headers }) => headers['Authorization'])).toEqual(['Bearer old', 'Bearer new']);
+  });
+});

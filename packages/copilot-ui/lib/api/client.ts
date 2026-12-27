@@ -158,6 +158,25 @@ async function refusalError(response: Response): Promise<Error> {
 }
 
 /**
+ * The headers a request goes out with, on the first request and on the retry
+ * after a credential refresh alike (faultmaven#3565): the host's, then the
+ * caller's.
+ */
+async function requestHeaders(options: RequestInit): Promise<Record<string, string>> {
+  const headers = (await getAuthHeaders()) as Record<string, string>;
+
+  // IMPORTANT: For binary data (FormData, Blob, File, ArrayBuffer), we must NOT set Content-Type
+  const { body } = options;
+  const isBinaryData = body instanceof FormData ||
+                      body instanceof Blob ||
+                      body instanceof ArrayBuffer ||
+                      body instanceof Uint8Array;
+  if (isBinaryData) delete headers['Content-Type'];
+
+  return { ...headers, ...((options.headers || {}) as Record<string, string>) };
+}
+
+/**
  * The one retry after a host said it refreshed the credential.
  *
  * A separate entry point rather than a flag, because what must NOT happen is a
@@ -169,12 +188,8 @@ async function authenticatedFetchAfterRefresh(
   options: RequestInit,
   timeoutMs: number,
 ): Promise<Response> {
-  const headers = await getAuthHeaders();
-  const response = await fetchWithTimeout(
-    url,
-    { ...options, headers: { ...headers, ...(options.headers || {}) } },
-    timeoutMs,
-  );
+  const headers = await requestHeaders(options);
+  const response = await fetchWithTimeout(url, { ...options, headers }, timeoutMs);
 
   // Still rejected, with a credential the host renewed moments ago. It
   // surfaces rather than going back round to the host. Not as a sign-out: the
@@ -192,23 +207,7 @@ export async function authenticatedFetch(
   timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS
 ): Promise<Response> {
   try {
-    const headers = await getAuthHeaders();
-
-    // IMPORTANT: For binary data (FormData, Blob, File, ArrayBuffer), we must NOT set Content-Type
-    const isBinaryData = options.body instanceof FormData ||
-                        options.body instanceof Blob ||
-                        options.body instanceof File ||
-                        options.body instanceof ArrayBuffer ||
-                        (options.body && (options.body as any) instanceof Uint8Array);
-
-    if (isBinaryData) {
-      delete (headers as any)['Content-Type'];
-    }
-
-    const mergedHeaders = {
-      ...headers,
-      ...(options.headers || {})
-    };
+    const mergedHeaders = await requestHeaders(options);
 
     // Did we actually attach a credential? getAuthHeaders returns no
     // Authorization header when the host could not produce a token and could
