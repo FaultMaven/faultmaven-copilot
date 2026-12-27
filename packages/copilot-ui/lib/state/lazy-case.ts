@@ -30,7 +30,6 @@ import { resilientOperation } from '../utils/resilient-operation';
 import { reloadDrivenCaseList } from './case-list-reload';
 import { getEpoch } from './session-epoch';
 import { useAppStore } from './store';
-import { isAmbiguousFailure } from './unsent-attachments';
 
 const log = createLogger('lazy-case');
 
@@ -60,59 +59,57 @@ export function claimLazyCase(): string {
   return optimisticId;
 }
 
-/** One slot each: the bodies differ and the server fingerprints them, so a shared key would be refused. */
 type LazyCreatePath = 'message' | 'upload';
 
 /**
- * The `Idempotency-Key` of a path's create, held from the start of its send
- * (faultmaven#3227). A create that may have committed keeps it, so the resend
- * replays that case instead of making a second one. A key serves one new chat:
- * a success on either path, a session change or opening a case drops it, and a
- * create still in flight (a panel mounted again) does not share it.
+ * A new chat: the `Idempotency-Key` of each path's create (two, since the
+ * bodies differ and the server fingerprints them) and the optimistic ids it
+ * claimed. A create that fails may still have made the case, so every resend in
+ * the chat carries the path's key and replays it (faultmaven#3227).
  */
-const heldKeys = new Map<LazyCreatePath, { key: string; epoch: number; sending: boolean; ambiguous: boolean }>();
+interface NewChat {
+  epoch: number;
+  keys: Partial<Record<LazyCreatePath, string>>;
+  claimed: Set<string>;
+}
+const freshChat = (): NewChat => ({ epoch: getEpoch(), keys: {}, claimed: new Set() });
 
-/** Forget both keys: the new chat they were made for is over. */
-export function dropHeldCreateKeys(): void {
-  heldKeys.clear();
+/** The chat the next create starts in. A create writes only to the one it started in, however late it ends. */
+let currentChat = freshChat();
+
+/** The current new chat is over: the next create starts another, with keys of its own. */
+export function endNewChat(): void {
+  currentChat = freshChat();
 }
 
-/** Create the case claimed as `optimisticId`, under the path's held key or, with none, that id. */
+/** `caseId` was opened, which ends the new chat unless it is that chat's own pending case. */
+export function endNewChatUnlessItClaimed(caseId: string): void {
+  if (!currentChat.claimed.has(caseId)) endNewChat();
+}
+
+/** Create the case claimed as `optimisticId`, under its new chat's key for `path`, or that id if it has none. */
 export async function createLazyCase(
   path: LazyCreatePath,
   optimisticId: string,
   request: CreateCaseRequest,
 ): Promise<UserCase> {
-  const epoch = getEpoch();
-  const prior = heldKeys.get(path);
-  const held = prior && prior.epoch === epoch && !prior.sending
-    ? prior
-    : { key: optimisticId, epoch, sending: false, ambiguous: false };
-  held.sending = true;
-  heldKeys.set(path, held);
+  if (currentChat.epoch !== getEpoch()) endNewChat();
+  const chat = currentChat;
+  chat.claimed.add(optimisticId);
+  const key = (chat.keys[path] ??= optimisticId);
   try {
     const newCase = await resilientOperation({
-      operation: async () => {
-        try {
-          return await createCase(request, { idempotencyKey: held.key });
-        } catch (error) {
-          // Every attempt counts, not only the last: the first may have committed.
-          held.ambiguous ||= isAmbiguousFailure(error);
-          throw error;
-        }
-      },
+      operation: () => createCase(request, { idempotencyKey: key }),
       context: { operation: 'case_create', metadata: { optimisticId } },
       // Safe to retry a network failure: every attempt carries the one key.
       idempotent: true,
     });
-    dropHeldCreateKeys();
+    if (currentChat === chat) endNewChat();
     return newCase;
   } catch (error) {
-    const spent = !held.ambiguous || error instanceof IdempotencyKeyReuseError;
-    if (spent && heldKeys.get(path) === held) heldKeys.delete(path);
+    // The server refuses this key until it forgets it: the chat needs another.
+    if (error instanceof IdempotencyKeyReuseError && chat.keys[path] === key) delete chat.keys[path];
     throw error;
-  } finally {
-    held.sending = false;
   }
 }
 

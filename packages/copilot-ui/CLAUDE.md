@@ -288,16 +288,22 @@ moves the active pointer and row to the real case (or rolls a failure back) only
 while the active case is still THAT id. A user who opened another case, or
 another new chat, meanwhile stays there; the new case reaches the sidebar
 through `reloadDrivenCaseList` whether or not its turn commits.
-**The create's key** (faultmaven#3227, `createLazyCase`): each path holds its
-`Idempotency-Key` in its own slot from the start of the send, since the two
-bodies differ and the server fingerprints them. It is kept once any attempt was
-ambiguous (`isAmbiguousFailure`, judged per attempt), so the resend replays the
-case the first create may have made. It is dropped when a create succeeds on
-either path, when a send fails and no attempt under the key was ambiguous, on
-`IDEMPOTENCY_KEY_REUSE`, on a session change, and when a case is opened
-(`handleCaseSelect`, the one place): the user may use the very case the key
-made, and a later new chat must not be given it. Known limit: if that case is
-used from another tab before this one resends, the resend lands in it. The composer's
+**The create's key** (faultmaven#3227, `createLazyCase`) belongs to the new
+chat, not to the send. There is one current new chat, with one
+`Idempotency-Key` per path (the bodies differ and the server fingerprints
+them); a create works on the chat it started in, however late it ends. The key
+survives every failure, an unreadable 2xx included, so a resend replays the case
+the first create may have made; only `IDEMPOTENCY_KEY_REUSE` drops it, on that
+path. The chat and its keys end when the user or a host starts a new one
+(`startNewChat`), a case is opened (`handleCaseSelect`, except the chat's own
+pending `opt_case_*`), a create of it succeeds, or the session changes. A failed
+create reopens the SAME chat: never end one on `hasUnsavedNewChat` or a null
+active case. Limits: a resend over an hour after the create committed, or after
+one of the server's own exceptions (core `api/middleware/idempotency.py`), makes
+a second case; a side panel closed and opened again has lost its keys; a message
+create that committed, then an upload, leaves one empty case; a create whose 2xx
+is always unreadable repeats until New Case; and if the case is used from
+another tab before this one resends, the resend lands in it. The composer's
 typed and staged input belongs to a case (#339): `UnifiedInputBar` resets when
 another case opens, except where `isSameComposerCase`
 (`lib/state/composer-case.ts`) says it is the same case: an optimistic id

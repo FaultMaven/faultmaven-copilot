@@ -10,12 +10,20 @@
  * nothing passed, the panel must behave exactly as it did.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import CopilotPanel from '@faultmaven/copilot-ui/shared/ui/CopilotPanel';
 import { useAppStore } from '@faultmaven/copilot-ui/lib/state/store';
+import { createCase } from '@faultmaven/copilot-ui/lib/api';
+import { abandonLazyCase, claimLazyCase, createLazyCase } from '@faultmaven/copilot-ui/lib/state/lazy-case';
+import { getEpoch } from '@faultmaven/copilot-ui/lib/state/session-epoch';
 import { createStubHost } from '../../support/host';
+
+vi.mock('@faultmaven/copilot-ui/lib/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@faultmaven/copilot-ui/lib/api')>()),
+  createCase: vi.fn(),
+}));
 
 vi.mock('@faultmaven/copilot-ui/shared/ui/components/ConversationsList', () => ({
   default: () => <div data-testid="conversations-list" />,
@@ -166,5 +174,46 @@ describe('CopilotPanel initialCase', () => {
 
     expect(handleCaseSelect).toHaveBeenCalledTimes(1);
     expect(useAppStore.getState().activeCaseId).toBe('case-42');
+  });
+
+  // faultmaven#3227: each way into a new chat ends the one before it, whose
+  // create may have made a case, so the next create must not carry its key.
+  describe('a new chat and the key of the create before it', () => {
+    /** A create that never got its answer; `fail` is the answer never coming. */
+    const failingCreate = async () => {
+      let fail!: (e: unknown) => void;
+      vi.mocked(createCase).mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+      const pending = claimLazyCase();
+      const sending = createLazyCase('message', pending, { title: null }).catch((e) => abandonLazyCase(pending, e, getEpoch()));
+      await waitFor(() => expect(fail).toBeDefined());
+      return () => act(async () => { fail(Object.assign(new Error('gateway'), { status: 504 })); await sending; });
+    };
+    const keys = () => vi.mocked(createCase).mock.calls.map(([, options]) => options?.idempotencyKey);
+
+    it("{ kind: 'new' } drops it", async () => {
+      await (await failingCreate())();
+      renderPanel({ kind: 'new' });
+      await screen.findByRole('form', { name: 'Message Input' });
+      await (await failingCreate())();
+      expect(keys()[1]).not.toBe(keys()[0]);
+    });
+
+    it('New Case, clicked while that create is in flight, drops it', async () => {
+      renderPanel();
+      const fail = await failingCreate();
+      fireEvent.click(await screen.findByRole('button', { name: /new case/i }));
+      expect(useAppStore.getState()).toMatchObject({ activeCaseId: null, hasUnsavedNewChat: true });
+      await fail();
+      await (await failingCreate())();
+      expect(keys()[1]).not.toBe(keys()[0]);
+    });
+
+    it('a panel mounted again with nothing to open keeps it', async () => {
+      const fail = await failingCreate();
+      renderPanel();
+      await fail();
+      await (await failingCreate())();
+      expect(keys()[1]).toBe(keys()[0]);
+    });
   });
 });
