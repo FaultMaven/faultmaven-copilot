@@ -1,5 +1,5 @@
 {
-  "version": "1.5.1",
+  "version": "1.5.2",
   "manifestSurface": {
     "key": null,
     "permissions": [
@@ -27,7 +27,7 @@
   },
   "package": {
     "fileCount": 125,
-    "sha256": "c67230a82cd92b3fa017ddf100c000a99b779b9b7faaf2f85ad5301af876c60d"
+    "sha256": "ba3173fbd11cbdabb43f8d25adac2b5a066aeb5ef4d9d0e3cf4311096958b379"
   },
   "iconSources": {
     "fileCount": 8,
@@ -196,7 +196,7 @@
     "icon/square-dark.svg": "ebf5f47118d88a07f4e30db80d58224b4868c53b5cb32bf7b98645ad705e4710",
     "icon/square-light.svg": "055b776191c81d19c72c87914ec2bacca30e75e57aa3aa54986af06648034a06",
     "icon/square-transparent.svg": "504f459953845d3846d2af4f40d7e4b745e68858fb92b62734077d82f3fce3d1",
-    "manifest.json": "34d79e7c771f81c08b41f2960103b3a625e48067e87ba31bdb1cb08caea1bb49",
+    "manifest.json": "cc24db6c5e8aea58a0db278b38b99619f1096f3d11e0a41b19c440dc8a7a66fd",
     "options.html": "460c9ff7484afcb197781a093d0bcf2d0acdb41d0a43636f1076626100877b12",
     "sidepanel_manual.html": "9baaa1a3981b82d1d760c917ee73dbd12df6da003ea2cf98ad02512f99b1e5f5"
   }
