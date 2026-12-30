@@ -40,26 +40,62 @@ describe('splitUserText — fences', () => {
     ]);
   });
 
-  it('keeps whatever follows the opening marks', () => {
-    expect(splitUserText(`${F}bash\nls\n${F}`)).toEqual([code('ls', 'bash')]);
-    // Chat habit: the paste starts on the fence line. It must not disappear.
-    expect(splitUserText(`${F}ERROR: conn refused\nat foo\n${F}`)).toEqual([
-      code('at foo', 'ERROR: conn refused'),
+  it('opens at the end of a line of text', () => {
+    expect(splitUserText(`Here is the log: ${F}\nERR a\nERR b\n${F}\nWhat does it mean?`)).toEqual([
+      prose('Here is the log: '),
+      code('ERR a\nERR b'),
+      prose('What does it mean?'),
     ]);
   });
 
-  it('runs an unclosed fence to the end', () => {
-    expect(splitUserText(`a\n${F}\nb\nc`)).toEqual([prose('a'), code('b\nc')]);
+  it('closes at the end of the last line of the paste, or before the text that follows it', () => {
+    expect(splitUserText(`${F}ERROR: refused\nat foo${F}\nWhy?`)).toEqual([
+      code('ERROR: refused\nat foo'),
+      prose('Why?'),
+    ]);
+    expect(splitUserText(`${F}\na\nb${F} and why?`)).toEqual([code('a\nb'), prose(' and why?')]);
   });
 
-  it('closes only on the same character, at least as long', () => {
-    expect(splitUserText(`~~~\n${F}\n~~~`)).toEqual([code(F)]);
+  it('reads a word after the opening marks as the language', () => {
+    expect(splitUserText(`${F}bash\nls\n${F}`)).toEqual([code('ls', 'bash')]);
+    expect(splitUserText(`${F} c++ \nx\n${F}`)).toEqual([code('x', 'c++')]);
+  });
+
+  it('keeps any other text after the opening marks as the first line, spacing included', () => {
+    expect(splitUserText(`${F}NAME      READY\nweb-1     1/1\n${F}`)).toEqual([
+      code('NAME      READY\nweb-1     1/1'),
+    ]);
+  });
+
+  it('leaves a fence that never closes as typed', () => {
+    const text = `a\n${F}\nb\n\nc`;
+    expect(inline(text)).toBe(text);
+  });
+
+  it('leaves a tilde line as typed', () => {
+    const text = 'Release notes\n~~~~~~~~\nfixed X\n~~~~~~~~\nIs this related?';
+    expect(inline(text)).toBe(text);
+  });
+
+  it('leaves marks that are being talked about as typed', () => {
+    const text = `use ${F} to open\nand ${F} to close`;
+    expect(inline(text)).toBe(text);
+  });
+
+  it('closes only on marks at least as long', () => {
     expect(splitUserText(`${F}${'`'}\n${F}\n${F}${'``'}`)).toEqual([code(F)]);
   });
 
-  it('allows three spaces of indent and no more', () => {
-    expect(splitUserText(`   ${F}\na\n   ${F}`)).toEqual([code('a')]);
-    expect(inline(`    ${F}\na`)).toBe(`    ${F}\na`);
+  it('does not close on the opening line of another fence, or on marks paired in one line', () => {
+    expect(splitUserText(`${F}\n${F}js\n${F}x${F}\n${F}`)).toEqual([code(`${F}js\n${F}x${F}`)]);
+  });
+
+  it('reads a fence nested in a list', () => {
+    expect(splitUserText(`1. run\n    ${F}\n    ls\n    ${F}\n2. done`)).toEqual([
+      prose('1. run'),
+      code('    ls'),
+      prose('2. done'),
+    ]);
   });
 
   it('reads CRLF text as LF text', () => {
@@ -83,6 +119,8 @@ describe('splitUserText — inline code', () => {
     ['a longer run holding a backtick', '``a ` b``', '«a ` b»'],
     ['a stray mark before a pair', 'a ` b `c`', 'a ` b «c»'],
     ['adjacent spans', '`a` `b`', '«a» «b»'],
+    ['quotes inside the code', "`x=''` `a['k']` `don't`", "«x=''» «a['k']» «don't»"],
+    ['code inside brackets and after a dot', '(`a`), db.`t`', '(«a»), db.«t»'],
   ])('reads %s', (_label, text, expected) => {
     expect(inline(text)).toBe(expected);
   });
@@ -91,6 +129,8 @@ describe('splitUserText — inline code', () => {
     ['across a newline', 'stray ` here\nlog line\nanother ` there'],
     ['touching marks on two lines', '`a\nb`'],
     ['GNU quoting', "cannot move `a' to `b'"],
+    ['GNU quoting joined by punctuation', "undefined reference to `foo' (`bar') or `.text'/`.data'"],
+    ['PowerShell escapes', 'Write-Host "a`r`nb`tc"'],
     ['runs of different lengths', '`a``'],
   ])('leaves %s alone', (_label, text) => {
     expect(inline(text)).toBe(text);
@@ -102,6 +142,8 @@ it('stays linear on hostile input at the message limit', () => {
     '`'.repeat(200_000),
     '` '.repeat(100_000),
     `${F}\n`.repeat(50_000),
+    `${F}js\n`.repeat(30_000),
+    Array.from({ length: 600 }, (_, i) => `${'`'.repeat(603 - i)}js`).join('\n'),
     Array.from({ length: 600 }, (_, i) => '`'.repeat(i + 1)).join(' '),
   ];
   const started = performance.now();

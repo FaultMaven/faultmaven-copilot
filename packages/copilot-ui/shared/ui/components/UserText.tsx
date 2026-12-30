@@ -7,6 +7,9 @@ interface UserTextProps {
   className?: string;
 }
 
+/** Backticks nobody sees, still in the text: a copied command is the one typed. */
+const Mark: React.FC<{ mark: string }> = ({ mark }) => <span className="text-[0px]">{mark}</span>;
+
 const Block: React.FC<{ block: UserTextBlock; afterCode: boolean }> = ({ block, afterCode }) => {
   if (block.kind === 'code') {
     return (
@@ -29,7 +32,9 @@ const Block: React.FC<{ block: UserTextBlock; afterCode: boolean }> = ({ block, 
             key={i}
             className="rounded border border-fm-code-border bg-fm-code-bg px-1 font-fm-mono text-[0.9em] text-fm-code"
           >
+            <Mark mark={part.mark} />
             {part.text}
+            <Mark mark={part.mark} />
           </code>
         ) : (
           <React.Fragment key={i}>
@@ -42,8 +47,8 @@ const Block: React.FC<{ block: UserTextBlock; afterCode: boolean }> = ({ block, 
 };
 
 /**
- * A message the user wrote: as typed, with fenced blocks and inline code set as
- * code. Why it is not markdown is in `lib/utils/user-text.ts`.
+ * A message the user wrote: as typed, with complete fenced blocks and inline
+ * code set as code. Why it is not markdown is in `lib/utils/user-text.ts`.
  *
  * Memoized because the transcript re-renders every row and a message can be
  * 200,000 characters.

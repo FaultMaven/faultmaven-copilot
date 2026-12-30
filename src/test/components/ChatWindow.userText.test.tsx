@@ -32,10 +32,10 @@ describe("ChatWindow — the user's own message", () => {
     const row = bubble({
       question: 'Each is under its own `$` line.\n# cat /etc/hosts\n  [ERROR] in __init__\n```\n$ ls\n  a\n```',
     });
-    expect(row.querySelector('code')?.textContent).toBe('$');
+    expect(row.querySelector('code')?.textContent).toBe('`$`');
     expect(row.querySelector('pre')?.textContent).toBe('$ ls\n  a');
     expect(row.querySelector('p')?.textContent).toBe(
-      'Each is under its own $ line.\n# cat /etc/hosts\n  [ERROR] in __init__',
+      'Each is under its own `$` line.\n# cat /etc/hosts\n  [ERROR] in __init__',
     );
     expect(row.querySelector('h1, strong')).toBeNull();
   });

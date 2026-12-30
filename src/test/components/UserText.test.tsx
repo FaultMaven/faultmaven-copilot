@@ -7,9 +7,10 @@ describe('UserText', () => {
     const { container } = render(
       <UserText text={'Each is under its own `$` line.\n\n```\n$ kubectl get po\nNAME    READY\n```\n\nDone.'} />,
     );
-    expect(container.querySelector('code')?.textContent).toBe('$');
+    expect(container.querySelector('code')?.textContent).toBe('`$`');
+    expect(container.querySelector('code span')?.className).toContain('text-[0px]');
     expect(container.querySelector('pre')?.textContent).toBe('$ kubectl get po\nNAME    READY');
-    expect(container.textContent).not.toContain('`');
+    expect(container.textContent).not.toContain('```');
     expect(container.textContent).toContain('Done.');
   });
 
@@ -28,9 +29,11 @@ describe('UserText', () => {
     expect(container.querySelector('h1, strong, ul, img, code')).toBeNull();
   });
 
-  it('shows what follows the opening fence', () => {
-    const { container } = render(<UserText text={'```ERROR: refused\nat foo\n```'} />);
-    expect(container.textContent).toContain('ERROR: refused');
+  it('keeps the marks of inline code in the text, so a copy is what was typed', () => {
+    const text = 'kill `cat /run/app.pid` or ``a ` b``';
+    const { container } = render(<UserText text={text} />);
+    expect(container.querySelectorAll('code')).toHaveLength(2);
+    expect(container.textContent).toBe(text);
   });
 
   it('shows the blank line after a block once, as the block margin', () => {
