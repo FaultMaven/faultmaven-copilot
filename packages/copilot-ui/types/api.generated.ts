@@ -610,7 +610,8 @@ export interface paths {
          *             or carries no organization to be confined to
          *         404 Not Found: User does not exist, or is not in the operator's
          *             organization — one answer for both, deliberately
-         *         409 Conflict: User already has this organization-scoped role
+         *         409 Conflict: User already has this organization-scoped role, or (code
+         *             `ACCOUNT_CHANGED`) the account changed meanwhile: nothing was saved
          *         422 Unprocessable Entity: Invalid role
          */
         post: operations["assign_role_api_v1_admin_users__user_id__roles_post"];
@@ -655,6 +656,7 @@ export interface paths {
          *             or carries no organization to be confined to
          *         404 Not Found: User does not exist, does not hold this role, or is not
          *             in the operator's organization — one answer for all three
+         *         409 Conflict: `ACCOUNT_CHANGED`: the account changed, nothing was saved
          *         422 Unprocessable Entity: Invalid role or attempting to remove viewer role
          */
         delete: operations["remove_role_api_v1_admin_users__user_id__roles__role__delete"];
@@ -1293,7 +1295,8 @@ export interface paths {
          *     request path and both token generators then reject every token for this
          *     user issued at or before that instant (#769). A store write failure is a
          *     500 — an admin must never get a revocation confirmation while the user's
-         *     tokens keep authenticating.
+         *     tokens keep authenticating. Its `x-error-code` says whether a revocation
+         *     is known to be in force.
          *
          *     Unknown ``user_id`` is a 404 rather than a vacuous success. The watermark
          *     write would succeed for any string, so an admin who pastes a username (or
@@ -1356,8 +1359,10 @@ export interface paths {
          *     An account that created cases cannot be deleted (#1923): the answer is 409
          *     `x-error-code: ACCOUNT_OWNS_CASES`, naming how many and the
          *     `fm-reassign-cases` command that moves them, and nothing is revoked or
-         *     deleted. Deleting an account that only DRIVES other people's cases hands
-         *     each back to its creator.
+         *     deleted. A case being deleted cannot be moved and goes when its delete
+         *     finishes: then retry. Deleting an account that only DRIVES other people's
+         *     cases hands each back to its creator. A repeat within moments, in one
+         *     session, is 409 `x-error-code: DUPLICATE_REQUEST`.
          */
         delete: operations["delete_user_api_v1_auth_users__username__delete"];
         options?: never;
@@ -1418,7 +1423,7 @@ export interface paths {
          *     overlapping the first waits for that answer. 409
          *     ``IDEMPOTENCY_REQUEST_IN_PROGRESS`` + ``Retry-After`` when the first has
          *     not answered within the wait: wait, then reload, since the case may
-         *     already exist (#2655).
+         *     already exist (#2655). Another body under the key: 409 ``IDEMPOTENCY_KEY_REUSE``.
          */
         post: operations["create_case_api_v1_cases_post"];
         delete?: never;
@@ -1530,7 +1535,9 @@ export interface paths {
         post?: never;
         /**
          * Delete Case
-         * @description Permanently delete a case and all associated data, or fail and keep it.
+         * @description Permanently delete a case and all associated data. A delete that fails before
+         *     the case is marked as being deleted keeps it; after that, the server finishes a
+         *     delete that fails.
          *
          *     Every store that holds the case's data is cleared before the case itself:
          *     its LLM traces, its evidence search index, its uploaded files, its PII
@@ -1538,19 +1545,31 @@ export interface paths {
          *     replay of keyed requests (`Idempotency-Key`) that acted on it, its team
          *     shares and its runbook conversion jobs and drafts (a published runbook is
          *     kept).
-         *     An audit record names who deleted it and what was cleared.
+         *     An audit record names what was cleared and who deleted it, or no one when the
+         *     server finished the delete later.
          *
-         *     If any store cannot be cleared, the request answers 500
+         *     The stores are cleared, then the case is marked as being deleted, then the
+         *     stores are cleared again and the case goes. If a store cannot be cleared
+         *     before the mark, the request answers 500
          *     `DELETE_CASE_ERROR` and the case stays, so the delete can be retried. A
          *     failed delete can leave a case that reads normally while some of its
          *     files and its evidence search are already gone, until a retry completes
          *     the delete. The case's LLM traces clear first, where a trace backend is
-         *     configured: when that backend is unreachable the request answers this 500
-         *     and the rest of the case is untouched.
+         *     configured: when that backend is unreachable at the start, the request
+         *     answers this 500 and the rest of the case is untouched.
          *
-         *     The operation is idempotent - subsequent requests will return
-         *     204 No Content even if the case has already been deleted, and so does a
-         *     request naming a case the caller cannot see.
+         *     The mark is never taken off. Once it is set, this request, or a retry that
+         *     can read the case, answers 202 Accepted with no body when it cannot confirm
+         *     that the delete ended: the case is gone already, or the server finishes the
+         *     delete later (#3566). While the case is there it takes no write (409
+         *     `CASE_DELETE_IN_PROGRESS`), no list or search shows it, and
+         *     `GET /cases/{case_id}` reads `deleting: true`.
+         *     If the database does not answer when the case is being marked, the request
+         *     answers 500 `CASE_DELETE_OUTCOME_UNKNOWN`: whether the case will be deleted
+         *     is not known, and deleting it again is safe.
+         *
+         *     The operation is idempotent - a request naming a case that is gone, or one
+         *     the caller cannot see, returns 204 No Content.
          *
          *     Only the case's CREATOR may delete it: delete is governance (ADR-020 D2).
          *     Any other reader — the driver included — is refused with 403.
@@ -1562,10 +1581,13 @@ export interface paths {
          *     while the delete runs is refused with 409 `CASE_DELETE_IN_PROGRESS`, and
          *     `GET /cases/{case_id}` reads `deleting: true` while the delete's tombstone
          *     stands: until it is removed or lapses, or the case is gone (404) (#2510).
-         *     If whether work is in flight cannot be read, the delete answers 503
-         *     `CASE_DELETE_UNAVAILABLE` with `Retry-After` and clears nothing (#2096).
+         *     If whether work is in flight cannot be read (#2096), or the record that a
+         *     delete starts with cannot be stored (#3566), the delete answers 503
+         *     `CASE_DELETE_UNAVAILABLE` with `Retry-After` and clears nothing. Before it
+         *     answers this 409 or this 503 it reads the case again: if the case is gone it
+         *     answers 204 instead, and if it is marked, 202.
          *
-         *     Returns 204 No Content on success.
+         *     Returns 204 No Content when the delete ended or the case was gone.
          */
         delete: operations["delete_case_api_v1_cases__case_id__delete"];
         options?: never;
@@ -1617,8 +1639,7 @@ export interface paths {
          *     validator rejects, and then called a service method that didn't exist).
          *
          *     Then marks all latest reports as linked to the closure. Close-first
-         *     ordering: a refused close (404 unreadable, 403 not the driver, 409 already
-         *     terminal — mapped by the global exception handlers) must never mark
+         *     ordering: a refused close (a 404, 403 or 409) must never mark
          *     reports as closure-linked. The 404 carries ``CASE_NOT_FOUND`` and the
          *     403 ``CASE_NOT_DRIVER`` (#2806).
          *
@@ -1627,61 +1648,6 @@ export interface paths {
          */
         post: operations["close_case_api_v1_cases__case_id__close_post"];
         delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/cases/{case_id}/data": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Case Data
-         * @description List data files associated with a case.
-         *
-         *     Returns array of data records with pagination headers.
-         *     Always returns 200 with empty array if no data exists.
-         */
-        get: operations["list_case_data_api_v1_cases__case_id__data_get"];
-        put?: never;
-        /**
-         * Upload Case Data Gone
-         * @description DELETED: Use POST /{case_id}/turns with file attachments instead.
-         */
-        post: operations["upload_case_data_gone_api_v1_cases__case_id__data_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/cases/{case_id}/data/{data_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Case Data
-         * @description Get specific data file details for a case.
-         */
-        get: operations["get_case_data_api_v1_cases__case_id__data__data_id__get"];
-        put?: never;
-        post?: never;
-        /**
-         * Delete Case Data
-         * @description Remove data file from a case. Returns 204 No Content on success.
-         *
-         *     Only the case's DRIVER may call it (ADR-020 D2): another reader gets 403
-         *     ``CASE_NOT_DRIVER``, a caller who cannot read the case 404
-         *     ``CASE_NOT_FOUND`` (#2806).
-         */
-        delete: operations["delete_case_data_api_v1_cases__case_id__data__data_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1798,7 +1764,9 @@ export interface paths {
          *       caller, or evidence not in case (``NotFoundError``). Only the case's
          *       own carries ``CASE_NOT_FOUND`` (#2806).
          *     - ``409`` — evidence has no backing file (``ConflictError`` with
-         *       ``conflict_reason="no_backing_file"``).
+         *       ``conflict_reason="no_backing_file"``, no code), the case is being deleted
+         *       (``CASE_DELETE_IN_PROGRESS``), or this session sent the same request
+         *       moments ago (``DUPLICATE_REQUEST``).
          *     - ``403`` ``CASE_NOT_DRIVER`` — the caller reads the case but does not
          *       drive it (``CaseNotDriverError``, ADR-020 D2). A driver who can no
          *       longer read it gets the case's 404.
@@ -1826,26 +1794,6 @@ export interface paths {
         get: operations["get_case_messages_enhanced_api_v1_cases__case_id__messages_get"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/cases/{case_id}/queries": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Submit Case Query Gone
-         * @description DELETED: Use POST /{case_id}/turns instead.
-         */
-        post: operations["submit_case_query_gone_api_v1_cases__case_id__queries_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2034,8 +1982,8 @@ export interface paths {
          *       driver's (ADR-020 D2), so any other reader is refused here before any
          *       title is generated (#2806).
          *     - 404 ``CASE_NOT_FOUND``: the caller cannot read the case.
-         *     - 409 ``CASE_DELETE_IN_PROGRESS``: the case is being deleted; nothing was
-         *       generated or written. The call holds the case's in-flight lease while it
+         *     - 409 ``CASE_DELETE_IN_PROGRESS``: the case is being deleted; no title
+         *       was written. The call holds the case's in-flight lease while it
          *       generates and writes the title, as a turn does, so a delete of the case
          *       meanwhile answers 409 ``CASE_WORK_IN_PROGRESS`` (#2580).
          *     - 409 ``IDEMPOTENCY_KEY_REUSE``: the ``Idempotency-Key`` was used for a
@@ -2043,6 +1991,7 @@ export interface paths {
          *     - 409 ``IDEMPOTENCY_REQUEST_IN_PROGRESS`` + ``Retry-After``: a request
          *       with this ``Idempotency-Key`` has not answered within the wait; nothing
          *       of this one ran, and the first may have (#2655).
+         *     - 409 ``DUPLICATE_REQUEST`` + ``Retry-After``: a repeat within moments, not run.
          *     - 422: ValidationException body — see ``api/exception_handlers.py``
          *       and ``docs/architecture/specifications/exception-contract.md``.
          *       Raised when there is insufficient meaningful context to generate
@@ -2115,12 +2064,13 @@ export interface paths {
          *     `TURN_OUTCOME_UNKNOWN`. Without a key, every request runs as a new turn.
          *
          *     **A case being deleted.** A turn holds the case's in-flight lease from
-         *     here to its end, so a delete of the case refuses while it runs; one that
-         *     starts while a delete runs → **409** `x-error-code:
-         *     CASE_DELETE_IN_PROGRESS`, with no `Retry-After`: nothing ran, reload the
+         *     here to its end, so a delete of the case refuses while it runs; one on a
+         *     case that is being deleted → **409** `x-error-code:
+         *     CASE_DELETE_IN_PROGRESS`, with no `Retry-After`: nothing committed, reload the
          *     case (#2096). While `GET /cases/{case_id}` reads `deleting: true`, show
          *     the case read-only and read it again until it is gone (404) or `deleting`
-         *     clears (#2510).
+         *     clears (#2510). The other 409s, `CASE_VERSION_CONFLICT`, `CASE_TERMINAL` and
+         *     `IDEMPOTENCY_REPLAY_UNAVAILABLE`, are described with the 409 response.
          *
          *     **Timing.** `limits.turnResponseBoundSeconds` on
          *     `GET /api/v1/meta/capabilities` is the NOMINAL bound on this route's answer
@@ -2612,7 +2562,12 @@ export interface paths {
          *     When they cannot be, that document is reported in ``errors`` and left as it
          *     was; after that, a document whose traces are not yet deleted is reported
          *     the same way without another call to the trace backend, and one with none
-         *     left to delete is deleted.
+         *     left to delete is deleted. Once the record a delete starts with cannot be
+         *     stored, the rest of the batch is reported in ``errors``, unchanged (#3566). A
+         *     failed document is read again first: one that another request has marked as being
+         *     deleted, or whose delete has ended, is counted as deleted.
+         *     ``finishing_count`` says how many of ``deleted_count`` the server may still
+         *     finish, as a 202 of ``DELETE /documents/{id}`` does.
          */
         post: operations["bulk_delete_documents_api_v1_knowledge_documents_bulk_delete_post"];
         delete?: never;
@@ -2810,25 +2765,29 @@ export interface paths {
          *     only, per the global-tier policy). A refusal over a document the caller
          *     cannot even see answers 404 rather than 403 (#867).
          *
-         *     A 204 means no chunk of the document is retrievable through a knowledge
-         *     base search, investigation retrieval or runbook dedup (#1966, #2397):
-         *     every one of them serves a chunk only while its document is published,
-         *     and the delete has committed. Its search-index entries are removed
-         *     afterwards, best effort; any left behind are never served. An excerpt
-         *     already in a case's conversation context
+         *     A shipped runbook is unpublished. Any other document is deleted: its search
+         *     index entries, the drafts it was published from, text included, the
+         *     conversions that nothing else uses, its team shares and the document (#3566).
+         *
+         *     A 204 or a 202 means no chunk of the document is retrievable through a
+         *     knowledge base search, investigation retrieval or runbook dedup (#1966,
+         *     #2397). An excerpt already in a case's conversation context
          *     stays there until that case next searches the knowledge base.
          *
-         *     Before the document changes, the model-call traces of the conversions its
-         *     drafts came from are deleted (#2575). When they cannot be deleted (the
-         *     trace backend is unreachable, or did not initialize) the request answers
-         *     500 "Failed to delete document" and the document is untouched, so a retry
-         *     can finish it.
+         *     First the model-call traces of the conversions its drafts came from are
+         *     deleted (#2575). When they cannot be deleted (the trace backend is
+         *     unreachable, or did not initialize) the request answers 500 "Failed to
+         *     delete document" and the document is untouched. A delete that stops later, but
+         *     before the document is marked as being deleted, leaves it as it was apart from
+         *     those traces. Its index is cleared after the mark: when that fails, the answer
+         *     is 202. Before a failure is answered the document is read again: another request
+         *     may have marked it (202) or ended its delete (204).
          *
          *     Args:
          *         document_id: Document identifier
          *
          *     Returns:
-         *         Deletion confirmation
+         *         204, or 202 when the server may still finish the delete.
          */
         delete: operations["delete_document_api_v1_knowledge_documents__document_id__delete"];
         options?: never;
@@ -4253,7 +4212,7 @@ export interface components {
          *       "user": {
          *         "created_at": "2025-01-15T10:00:00Z",
          *         "display_name": "John Doe",
-         *         "email": "john.doe@faultmaven.local",
+         *         "email": "john.doe@example.com",
          *         "is_dev_user": true,
          *         "roles": [
          *           "user",
@@ -4709,7 +4668,7 @@ export interface components {
             current_turn: number;
             /**
              * Deleting
-             * @description True while a delete of this case runs (#2510). Show the case read-only and read it again, backing off from 2 s to at most every 10 s for at most 60 s, until it is gone (404) or this clears; then keep it read-only until the next user action reads it again. Best-effort both ways: it reports the delete's tombstone, which a delete writes before it checks for in-flight work and which lapses 30 s after its last renewal unless removed, so true can stand for up to 30 s with no delete running, and false means no delete is known to run. A turn can still meet 409 `CASE_DELETE_IN_PROGRESS` or 404. Set on `GET /cases/{case_id}`; false on every other surface that embeds `CaseDetail`.
+             * @description True while this case is marked as being deleted, which no request undoes, and while a delete of it runs (#2510). Show the case read-only and read it again, backing off from 2 s to at most every 10 s for at most 60 s, until it is gone (404) or this clears; then keep it read-only until the next user action reads it again. Unmarked, it is best-effort both ways: it reports the delete's tombstone, which a delete writes before it checks for in-flight work and which lapses 30 s after its last renewal unless removed, so true can stand for up to 30 s with no delete running, and false means no delete is known to run. A turn can still meet 409 `CASE_DELETE_IN_PROGRESS` or 404. Set on `GET /cases/{case_id}`; false on every other surface that embeds `CaseDetail`.
              * @default false
              */
             deleting: boolean;
@@ -5467,9 +5426,9 @@ export interface components {
             tier1_slots: number;
             /**
              * Unbounded Terms
-             * @description Terms no constant bounds: 'api', each serving process's resident memory; 'supervisor', uvicorn's, above one serving process or under RELOAD; 'encode_buffers', an encode's texts in and output.
+             * @description Terms no constant bounds: 'api', each serving process's resident memory; 'supervisor', uvicorn's, above one serving process or under RELOAD; 'encode_buffers', an encode's texts in and output; 'held_answers', what each request keeps of a worker's answer once its slot is free, bounded by the requests at once, not the slots.
              */
-            unbounded_terms: ("api" | "supervisor" | "encode_buffers")[];
+            unbounded_terms: ("api" | "supervisor" | "encode_buffers" | "held_answers")[];
             /**
              * Upload Limit Mb
              * @description MAX_UPLOAD_SIZE_MB.
@@ -5514,6 +5473,57 @@ export interface components {
             statement_timeout_seconds: number | null;
         };
         /**
+         * DeletionRecordsStatus
+         * @description The store for the record of a delete, and the deletes not finished (ADR-022).
+         */
+        DeletionRecordsStatus: {
+            /**
+             * Adapter
+             * @description Where the records are written. Null when no store was built.
+             */
+            adapter: ("database" | "object_store") | null;
+            /**
+             * Cases Marked Over An Hour
+             * @description Cases marked as being deleted over an hour ago, in every enterprise. Null, never 0, when they could not be counted.
+             */
+            cases_marked_over_an_hour: number | null;
+            /**
+             * Count Unavailable
+             * @description Why those two counts are null: the database is not migrated, its role for the API may not execute deletion_marks_older_than, or another failure, named in the server log.
+             */
+            count_unavailable: ("function_missing" | "not_granted" | "query_failed") | null;
+            /**
+             * Documents Marked Over An Hour
+             * @description The same for knowledge documents.
+             */
+            documents_marked_over_an_hour: number | null;
+            /**
+             * Enterprises Marked Over A Day
+             * @description Tenants whose erasure began over a day ago and has not ended. Null, never 0, when they could not be counted.
+             */
+            enterprises_marked_over_a_day: number | null;
+            /**
+             * Last Write At
+             * @description This process's last write in its own transaction. Null: none yet.
+             */
+            last_write_at: string | null;
+            /**
+             * Last Write Outcome
+             * @description 'unconfirmed': the store did not confirm that write.
+             */
+            last_write_outcome: ("written" | "unconfirmed") | null;
+            /**
+             * Replay Skipped Reason
+             * @description The operator's reason for it, null with it.
+             */
+            replay_skipped_reason: string | null;
+            /**
+             * Replay Skipped Until
+             * @description Until then a start does not wait for the completed deletes to be replayed (DELETION_REPLAY_SKIP_UNTIL). Null: no such order is in force.
+             */
+            replay_skipped_until: string | null;
+        };
+        /**
          * DerivedEvidenceSummary
          * @description Summary of evidence derived from an uploaded file.
          */
@@ -5552,7 +5562,7 @@ export interface components {
          *     Supports username-based login with optional user details.
          * @example {
          *       "display_name": "John Doe",
-         *       "email": "john.doe@faultmaven.local",
+         *       "email": "john.doe@example.com",
          *       "username": "john.doe"
          *     }
          */
@@ -5564,7 +5574,7 @@ export interface components {
             display_name?: string | null;
             /**
              * Email
-             * @description Optional email address (will auto-generate if not provided)
+             * @description Optional email (else the username, or one made from it)
              */
             email?: string | null;
             /**
@@ -5646,6 +5656,7 @@ export interface components {
              * @description 'sqlite' or 'postgresql' — the dialect of the database engine the running process built; 'not initialized' before it has built one
              */
             db_backend: string;
+            deletion_records: components["schemas"]["DeletionRecordsStatus"];
             /**
              * Deployment
              * @description 'standalone' or 'cloud' — from DEPLOYMENT_MODE (ADR-004)
@@ -6153,7 +6164,7 @@ export interface components {
             };
             /**
              * Retired Stored Keys
-             * @description Stored keys nothing applies (retired names, #3436): removable with fm-llm-overrides. Names only, never values; empty in standalone.
+             * @description Stored keys nothing applies (retired names, #3436): removable by PUT's reset or fm-llm-overrides. Names only, never values; empty in standalone.
              */
             retired_stored_keys?: string[];
             /**
@@ -7504,12 +7515,12 @@ export interface components {
             category: string;
             /**
              * Cause Assurance
-             * @description Engine-derived assurance grade behind this cause (no_root | mechanistic | confirmed), recomputed from the causal graph. The read-time label #572/INV-28 requires beside the cause text: only 'confirmed' is counterfactually verified; 'mechanistic' is identified but unconfirmed; 'no_root' was stated by the assistant without graph validation.
+             * @description Engine-derived assurance grade behind this cause (no_root | mechanistic | confirmed | unrecorded), read from the case's outcome record. The read-time label #572/INV-28 requires beside the cause text: only 'confirmed' is counterfactually verified; 'mechanistic' is identified but unconfirmed; 'no_root' was stated by the assistant without graph validation; 'unrecorded': the case's record holds no grade.
              */
             cause_assurance: string;
             /**
              * Cause Overclaim
-             * @description True when the conclusion claims 'verified' certainty while the assurance grade is below 'confirmed' (conclusion_overclaims seam). The frontend should surface a caution affordance when set.
+             * @description True when the conclusion claims 'verified' certainty while the assurance grade is below 'confirmed' (conclusion_overclaims seam), as the case's record holds it; false when the grade is 'unrecorded'. The frontend should surface a caution affordance when set.
              * @default false
              */
             cause_overclaim: boolean;
@@ -8281,7 +8292,7 @@ export interface components {
          * @example {
          *       "created_at": "2025-01-15T10:00:00Z",
          *       "display_name": "John Doe",
-         *       "email": "john.doe@faultmaven.local",
+         *       "email": "john.doe@example.com",
          *       "is_dev_user": true,
          *       "last_login": "2025-01-15T14:30:00Z",
          *       "organization": {
@@ -8353,7 +8364,7 @@ export interface components {
          * @example {
          *       "created_at": "2025-01-15T10:00:00Z",
          *       "display_name": "John Doe",
-         *       "email": "john.doe@faultmaven.local",
+         *       "email": "john.doe@example.com",
          *       "is_dev_user": true,
          *       "roles": [
          *         "user",
@@ -9112,6 +9123,15 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            /** @description With `x-error-code`, the token revocation did not finish. `REVOCATION_UNCONFIRMED`: earlier tokens are refused, but a session started shortly before or during the request may still be active. `REVOCATION_NOT_IN_FORCE`: no revocation was confirmed; treat the user's existing tokens as valid until they expire. With either code a role change or deactivation was saved: do not repeat it; finish with `POST /api/v1/auth/users/{user_id}/revoke-tokens`, which is safe to repeat. Without a code, the answer says nothing about what was saved. */
+            500: {
+                headers: {
+                    /** @description What the unfinished revocation left, when sent. */
+                    "x-error-code"?: "REVOCATION_UNCONFIRMED" | "REVOCATION_NOT_IN_FORCE";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     assign_role_api_v1_admin_users__user_id__roles_post: {
@@ -9139,6 +9159,14 @@ export interface operations {
                     "application/json": components["schemas"]["RoleAssignmentResponse"];
                 };
             };
+            /** @description With `x-error-code: ACCOUNT_CHANGED`, the account's roles or enterprise changed meanwhile and nothing was saved: reload it and try again. Without a code (`POST` only), the user already holds the role. */
+            409: {
+                headers: {
+                    "x-error-code"?: "ACCOUNT_CHANGED";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -9147,6 +9175,15 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description With `x-error-code`, the token revocation did not finish. `REVOCATION_UNCONFIRMED`: earlier tokens are refused, but a session started shortly before or during the request may still be active. `REVOCATION_NOT_IN_FORCE`: no revocation was confirmed; treat the user's existing tokens as valid until they expire. With either code a role change or deactivation was saved: do not repeat it; finish with `POST /api/v1/auth/users/{user_id}/revoke-tokens`, which is safe to repeat. Without a code, the answer says nothing about what was saved. */
+            500: {
+                headers: {
+                    /** @description What the unfinished revocation left, when sent. */
+                    "x-error-code"?: "REVOCATION_UNCONFIRMED" | "REVOCATION_NOT_IN_FORCE";
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -9173,6 +9210,14 @@ export interface operations {
                     "application/json": components["schemas"]["RoleAssignmentResponse"];
                 };
             };
+            /** @description With `x-error-code: ACCOUNT_CHANGED`, the account's roles or enterprise changed meanwhile and nothing was saved: reload it and try again. Without a code (`POST` only), the user already holds the role. */
+            409: {
+                headers: {
+                    "x-error-code"?: "ACCOUNT_CHANGED";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -9181,6 +9226,15 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description With `x-error-code`, the token revocation did not finish. `REVOCATION_UNCONFIRMED`: earlier tokens are refused, but a session started shortly before or during the request may still be active. `REVOCATION_NOT_IN_FORCE`: no revocation was confirmed; treat the user's existing tokens as valid until they expire. With either code a role change or deactivation was saved: do not repeat it; finish with `POST /api/v1/auth/users/{user_id}/revoke-tokens`, which is safe to repeat. Without a code, the answer says nothing about what was saved. */
+            500: {
+                headers: {
+                    /** @description What the unfinished revocation left, when sent. */
+                    "x-error-code"?: "REVOCATION_UNCONFIRMED" | "REVOCATION_NOT_IN_FORCE";
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -9896,6 +9950,15 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            /** @description With `x-error-code`, the token revocation did not finish. `REVOCATION_UNCONFIRMED`: earlier tokens are refused, but a session started shortly before or during the request may still be active. `REVOCATION_NOT_IN_FORCE`: no revocation was confirmed; treat the user's existing tokens as valid until they expire. With either code a role change or deactivation was saved: do not repeat it; finish with `POST /api/v1/auth/users/{user_id}/revoke-tokens`, which is safe to repeat. Without a code, the answer says nothing about what was saved. */
+            500: {
+                headers: {
+                    /** @description What the unfinished revocation left, when sent. */
+                    "x-error-code"?: "REVOCATION_UNCONFIRMED" | "REVOCATION_NOT_IN_FORCE";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     delete_user_api_v1_auth_users__username__delete: {
@@ -9920,11 +9983,13 @@ export interface operations {
                     };
                 };
             };
-            /** @description `x-error-code: ACCOUNT_OWNS_CASES`: the account created cases, so it cannot be deleted until they are moved to another account with `fm-reassign-cases`. Nothing was deleted. */
+            /** @description `x-error-code: ACCOUNT_OWNS_CASES`: the account created cases, so it cannot be deleted until they are moved to another account with `fm-reassign-cases`. A case being deleted cannot be moved; it goes when its delete ends: then retry. Nothing was deleted. `DUPLICATE_REQUEST`: this session sent the same request moments ago; wait, then reload. */
             409: {
                 headers: {
+                    /** @description Seconds, on `DUPLICATE_REQUEST` only. */
+                    "Retry-After"?: number;
                     /** @description Which conflict. */
-                    "x-error-code"?: "ACCOUNT_OWNS_CASES";
+                    "x-error-code"?: "ACCOUNT_OWNS_CASES" | "DUPLICATE_REQUEST";
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -10010,10 +10075,10 @@ export interface operations {
                     "application/json": components["schemas"]["CaseSummary"];
                 };
             };
-            /** @description Conflict; no case was created by this request. Told apart by `x-error-code`: `IDEMPOTENCY_KEY_REUSE` (the `Idempotency-Key` was used for a different request body: use a new key); `IDEMPOTENCY_REQUEST_IN_PROGRESS` (a request with this key is still being processed: wait, then reload; it may already have gone through). */
+            /** @description Conflict; no case was created by this request. Told apart by `x-error-code`: `IDEMPOTENCY_KEY_REUSE` (the `Idempotency-Key` was used for a different request body: use a new key); `IDEMPOTENCY_REQUEST_IN_PROGRESS` (a request with this key is still being processed: wait, then reload, or retry with the same key, which waits again for the first request's answer; it may already have gone through). */
             409: {
                 headers: {
-                    /** @description Seconds, on `IDEMPOTENCY_REQUEST_IN_PROGRESS` only: how long to wait before reloading or retrying with the same key, which waits again for the first request's answer. */
+                    /** @description Seconds, only on a conflict that says to wait. */
                     "Retry-After"?: number;
                     /** @description Which conflict. */
                     "x-error-code"?: "IDEMPOTENCY_KEY_REUSE" | "IDEMPOTENCY_REQUEST_IN_PROGRESS";
@@ -10128,6 +10193,17 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Told apart by `x-error-code`: `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through); `IDEMPOTENCY_KEY_REUSE` (the `Idempotency-Key` was used for a different request body: use a new key); `IDEMPOTENCY_REQUEST_IN_PROGRESS` (a request with this key is still being processed: wait, then reload, or retry with the same key, which waits again for the first request's answer; it may already have gone through). */
+            409: {
+                headers: {
+                    /** @description Seconds, only on a conflict that says to wait. */
+                    "Retry-After"?: number;
+                    /** @description Which conflict. */
+                    "x-error-code"?: "CASE_DELETE_IN_PROGRESS" | "DUPLICATE_REQUEST" | "IDEMPOTENCY_KEY_REUSE" | "IDEMPOTENCY_REQUEST_IN_PROGRESS";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -10221,11 +10297,13 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description `x-error-code: CASE_TERMINAL`: the case is resolved or closed and read-only. `CASE_VERSION_CONFLICT`: the case kept changing; reload and retry. Nothing was written. A description edit that finds the case terminal, or a lost race, after the case was read answers the shared conflict body (`error`, `detail`, `status_code`, `resource_type`, `resource_id`, `conflict_reason`: `already_closed` or `concurrent_update`); the turn route's `x-expected-version` and `x-actual-version` are not sent. */
+            /** @description Conflict; this request wrote nothing. A description edit that finds the case terminal, or a lost race, after the case was read answers the shared conflict body (`error`, `detail`, `status_code`, `resource_type`, `resource_id`, `conflict_reason`: `already_closed` or `concurrent_update`); the turn route's `x-expected-version` and `x-actual-version` are not sent. Told apart by `x-error-code`: `CASE_TERMINAL` (the case is already resolved or closed, and read-only); `CASE_VERSION_CONFLICT` (with `conflict_reason: concurrent_update`: the case changed meanwhile; reload and retry); `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through). */
             409: {
                 headers: {
+                    /** @description Seconds, only on a conflict that says to wait. */
+                    "Retry-After"?: number;
                     /** @description Which conflict. */
-                    "x-error-code"?: "CASE_TERMINAL" | "CASE_VERSION_CONFLICT";
+                    "x-error-code"?: "CASE_TERMINAL" | "CASE_VERSION_CONFLICT" | "CASE_DELETE_IN_PROGRESS" | "DUPLICATE_REQUEST";
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -10252,6 +10330,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description The case is marked as being deleted, and this request could not confirm that the delete ended: the case is gone already, or the server finishes the delete later. No body. The case is in no list and takes no write. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Case deleted successfully */
             204: {
                 headers: {
@@ -10261,12 +10346,19 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description `CASE_WORK_IN_PROGRESS`: a turn on the case, or work one started, or a title generation on the case is still running, or another delete of it is. Nothing was cleared; retry after `Retry-After` seconds. */
+            /** @description The caller can read the case but did not create it. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `CASE_WORK_IN_PROGRESS`: a turn on the case, or work one started, or a title generation on the case is still running, or another delete of it is. Nothing was cleared; retry after `Retry-After` seconds. `DUPLICATE_REQUEST`: this session sent the same request moments ago, and this one did nothing; the first may already have gone through. */
             409: {
                 headers: {
-                    /** @description Seconds until the work's current lease lapses unless renewed: the work may run longer, and a retry may be refused again. */
+                    /** @description Seconds. On `CASE_WORK_IN_PROGRESS`, until the work's current lease lapses unless renewed: the work may run longer, and a retry may be refused again. */
                     "Retry-After"?: number;
-                    "x-error-code"?: "CASE_WORK_IN_PROGRESS";
+                    "x-error-code"?: "CASE_WORK_IN_PROGRESS" | "DUPLICATE_REQUEST";
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -10280,7 +10372,15 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
-            /** @description `CASE_DELETE_UNAVAILABLE`: whether work on the case is in flight could not be read. Nothing was cleared; retry after `Retry-After` seconds. */
+            /** @description `CASE_DELETE_OUTCOME_UNKNOWN`: the database did not answer when the case was being marked as being deleted, so whether it will be deleted is not known. Its stores are cleared. Deleting it again is safe. No `Retry-After` is sent. Without an `x-error-code`, `DELETE_CASE_ERROR` in the body: the delete failed, and the case stays unless an earlier delete marked it. */
+            500: {
+                headers: {
+                    "x-error-code"?: "CASE_DELETE_OUTCOME_UNKNOWN";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `CASE_DELETE_UNAVAILABLE`: whether work on the case is in flight could not be read, or the record that a delete starts with could not be stored. Nothing was cleared; retry after `Retry-After` seconds. */
             503: {
                 headers: {
                     "Retry-After"?: number;
@@ -10377,180 +10477,13 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description `x-error-code: CASE_TERMINAL`: the case is already resolved or closed. `CASE_VERSION_CONFLICT` (with `conflict_reason: concurrent_update`): the case changed while closing; reload and retry. */
+            /** @description Told apart by `x-error-code`: `CASE_TERMINAL` (the case is already resolved or closed, and read-only); `CASE_VERSION_CONFLICT` (with `conflict_reason: concurrent_update`: the case changed meanwhile; reload and retry); `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through); `IDEMPOTENCY_KEY_REUSE` (the `Idempotency-Key` was used for a different request body: use a new key); `IDEMPOTENCY_REQUEST_IN_PROGRESS` (a request with this key is still being processed: wait, then reload, or retry with the same key, which waits again for the first request's answer; it may already have gone through). */
             409: {
                 headers: {
+                    /** @description Seconds, only on a conflict that says to wait. */
+                    "Retry-After"?: number;
                     /** @description Which conflict. */
-                    "x-error-code"?: "CASE_TERMINAL" | "CASE_VERSION_CONFLICT";
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_case_data_api_v1_cases__case_id__data_get: {
-        parameters: {
-            query?: {
-                /** @description Maximum number of items to return */
-                limit?: number;
-                /** @description Number of items to skip */
-                offset?: number;
-            };
-            header?: never;
-            path: {
-                case_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description `x-error-code: CASE_NOT_FOUND`: the case does not exist, was deleted, or the caller cannot read it; the three are not told apart. A 404 for something inside the case (a file, evidence, a report) carries no `x-error-code`. */
-            404: {
-                headers: {
-                    /** @description Present when the CASE is what was not found. */
-                    "x-error-code"?: "CASE_NOT_FOUND";
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    upload_case_data_gone_api_v1_cases__case_id__data_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                case_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_case_data_api_v1_cases__case_id__data__data_id__get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                case_id: string;
-                data_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description `x-error-code: CASE_NOT_FOUND`: the case does not exist, was deleted, or the caller cannot read it; the three are not told apart. A 404 for something inside the case (a file, evidence, a report) carries no `x-error-code`. */
-            404: {
-                headers: {
-                    /** @description Present when the CASE is what was not found. */
-                    "x-error-code"?: "CASE_NOT_FOUND";
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    delete_case_data_api_v1_cases__case_id__data__data_id__delete: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                case_id: string;
-                data_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Data deleted successfully */
-            204: {
-                headers: {
-                    /** @description Request correlation ID */
-                    "X-Correlation-ID"?: string;
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description `x-error-code: CASE_NOT_DRIVER`: the caller reads the case but does not drive it, and this write is the driver's. Nothing was written. */
-            403: {
-                headers: {
-                    /** @description Which refusal. */
-                    "x-error-code"?: "CASE_NOT_DRIVER";
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description `x-error-code: CASE_NOT_FOUND`: the case does not exist, was deleted, or the caller cannot read it; the three are not told apart. A 404 for something inside the case (a file, evidence, a report) carries no `x-error-code`. */
-            404: {
-                headers: {
-                    /** @description Present when the CASE is what was not found. */
-                    "x-error-code"?: "CASE_NOT_FOUND";
+                    "x-error-code"?: "CASE_TERMINAL" | "CASE_VERSION_CONFLICT" | "CASE_DELETE_IN_PROGRESS" | "DUPLICATE_REQUEST" | "IDEMPOTENCY_KEY_REUSE" | "IDEMPOTENCY_REQUEST_IN_PROGRESS";
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -10607,9 +10540,13 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description `CASE_VERSION_CONFLICT`: the case kept changing; reload and retry. A resolved or closed case is NOT refused: its driver can still be changed. */
+            /** @description Conflict; this request did not change the driver. A resolved or closed case is NOT refused: its driver can still be changed. Told apart by `x-error-code`: `CASE_VERSION_CONFLICT` (with `conflict_reason: concurrent_update`: the case changed meanwhile; reload and retry); `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through). */
             409: {
                 headers: {
+                    /** @description Seconds, only on a conflict that says to wait. */
+                    "Retry-After"?: number;
+                    /** @description Which conflict. */
+                    "x-error-code"?: "CASE_VERSION_CONFLICT" | "CASE_DELETE_IN_PROGRESS" | "DUPLICATE_REQUEST";
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -10759,7 +10696,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Optional. An opaque id of the person a Slack service account asks for, 16-64 of `A-Za-z0-9_-`. It orders worker admission within the account only and grants nothing; from any other account, or malformed, it is ignored. */
+                /** @description Optional. An opaque id of the person a Slack service account asks for, 16-64 of `A-Za-z0-9_-`. It orders worker admission among the people who share the account's slots and grants nothing; from any other account, or malformed, it is ignored. */
                 "X-FaultMaven-Requester"?: string | null;
             };
             path: {
@@ -10799,6 +10736,17 @@ export interface operations {
                 headers: {
                     /** @description Present when the CASE is what was not found. */
                     "x-error-code"?: "CASE_NOT_FOUND";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Without an `x-error-code`: the evidence has no stored file to read again (`conflict_reason: no_backing_file`); nothing was written. Told apart by `x-error-code`: `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through). */
+            409: {
+                headers: {
+                    /** @description Seconds, only on a conflict that says to wait. */
+                    "Retry-After"?: number;
+                    /** @description Which conflict. */
+                    "x-error-code"?: "CASE_DELETE_IN_PROGRESS" | "DUPLICATE_REQUEST";
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -10869,37 +10817,6 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
-            };
-        };
-    };
-    submit_case_query_gone_api_v1_cases__case_id__queries_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                case_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
             };
         };
     };
@@ -11028,6 +10945,17 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Told apart by `x-error-code`: `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through); `IDEMPOTENCY_KEY_REUSE` (the `Idempotency-Key` was used for a different request body: use a new key); `IDEMPOTENCY_REQUEST_IN_PROGRESS` (a request with this key is still being processed: wait, then reload, or retry with the same key, which waits again for the first request's answer; it may already have gone through). */
+            409: {
+                headers: {
+                    /** @description Seconds, only on a conflict that says to wait. */
+                    "Retry-After"?: number;
+                    /** @description Which conflict. */
+                    "x-error-code"?: "CASE_DELETE_IN_PROGRESS" | "DUPLICATE_REQUEST" | "IDEMPOTENCY_KEY_REUSE" | "IDEMPOTENCY_REQUEST_IN_PROGRESS";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -11116,6 +11044,17 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Told apart by `x-error-code`: `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through); `IDEMPOTENCY_KEY_REUSE` (the `Idempotency-Key` was used for a different request body: use a new key); `IDEMPOTENCY_REQUEST_IN_PROGRESS` (a request with this key is still being processed: wait, then reload, or retry with the same key, which waits again for the first request's answer; it may already have gone through). */
+            409: {
+                headers: {
+                    /** @description Seconds, only on a conflict that says to wait. */
+                    "Retry-After"?: number;
+                    /** @description Which conflict. */
+                    "x-error-code"?: "CASE_DELETE_IN_PROGRESS" | "DUPLICATE_REQUEST" | "IDEMPOTENCY_KEY_REUSE" | "IDEMPOTENCY_REQUEST_IN_PROGRESS";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -11153,6 +11092,17 @@ export interface operations {
                 headers: {
                     /** @description Present when the CASE is what was not found. */
                     "x-error-code"?: "CASE_NOT_FOUND";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Told apart by `x-error-code`: `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through). */
+            409: {
+                headers: {
+                    /** @description Seconds, only on a conflict that says to wait. */
+                    "Retry-After"?: number;
+                    /** @description Which conflict. */
+                    "x-error-code"?: "CASE_DELETE_IN_PROGRESS" | "DUPLICATE_REQUEST";
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -11215,13 +11165,13 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Conflict; nothing was generated or written. Told apart by `x-error-code`: `CASE_DELETE_IN_PROGRESS` (the case is being deleted: reload the case); `IDEMPOTENCY_KEY_REUSE` (the `Idempotency-Key` was used for a different request body: use a new key); `IDEMPOTENCY_REQUEST_IN_PROGRESS` (a request with this key is still being processed: wait, then reload; it may already have gone through). */
+            /** @description Conflict; this request wrote no title. Told apart by `x-error-code`: `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through); `IDEMPOTENCY_KEY_REUSE` (the `Idempotency-Key` was used for a different request body: use a new key); `IDEMPOTENCY_REQUEST_IN_PROGRESS` (a request with this key is still being processed: wait, then reload, or retry with the same key, which waits again for the first request's answer; it may already have gone through). */
             409: {
                 headers: {
-                    /** @description Seconds, on `IDEMPOTENCY_REQUEST_IN_PROGRESS` only: how long to wait before reloading or retrying with the same key, which waits again for the first request's answer. */
+                    /** @description Seconds, only on a conflict that says to wait. */
                     "Retry-After"?: number;
                     /** @description Which conflict. */
-                    "x-error-code"?: "CASE_DELETE_IN_PROGRESS" | "IDEMPOTENCY_KEY_REUSE" | "IDEMPOTENCY_REQUEST_IN_PROGRESS";
+                    "x-error-code"?: "CASE_DELETE_IN_PROGRESS" | "DUPLICATE_REQUEST" | "IDEMPOTENCY_KEY_REUSE" | "IDEMPOTENCY_REQUEST_IN_PROGRESS";
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -11243,7 +11193,7 @@ export interface operations {
             header?: {
                 /** @description Optional. Identifies this turn across retries: a retry under the same key returns the committed turn instead of running it again. Stable per turn (the client's message id), new for every new turn. */
                 "Idempotency-Key"?: string | null;
-                /** @description Optional. An opaque id of the person a Slack service account asks for, 16-64 of `A-Za-z0-9_-`. It orders worker admission within the account only and grants nothing; from any other account, or malformed, it is ignored. */
+                /** @description Optional. An opaque id of the person a Slack service account asks for, 16-64 of `A-Za-z0-9_-`. It orders worker admission among the people who share the account's slots and grants nothing; from any other account, or malformed, it is ignored. */
                 "X-FaultMaven-Requester"?: string | null;
             };
             path: {
@@ -11286,7 +11236,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Conflict. Told apart by `x-error-code`: `TURN_IN_PROGRESS` (a turn with this `Idempotency-Key` is still running: retry with the same key after `Retry-After` seconds, the longest the running turn can still hold its claim — an upper bound, not when it finishes; it may finish sooner); `IDEMPOTENCY_KEY_REUSE` (the key was used for a different turn); `IDEMPOTENCY_REPLAY_UNAVAILABLE` (the turn committed but its response can no longer be replayed: reload the case); `CASE_VERSION_CONFLICT` (another writer changed the case while this turn ran; nothing committed); `CASE_TERMINAL` (the case is resolved or closed and refuses new data, a status change or a file reclassification; a text-only question is still answered); `CASE_DELETE_IN_PROGRESS` (a delete of the case is running; nothing of the turn ran: reload the case, and while it reads `deleting: true` show it read-only and read it again until it is gone (404) or `deleting` clears). */
+            /** @description Conflict. Told apart by `x-error-code`: `TURN_IN_PROGRESS` (a turn with this `Idempotency-Key` is still running: retry with the same key after `Retry-After` seconds, the longest the running turn can still hold its claim — an upper bound, not when it finishes; it may finish sooner); `IDEMPOTENCY_KEY_REUSE` (the key was used for a different turn); `IDEMPOTENCY_REPLAY_UNAVAILABLE` (the turn committed but its response can no longer be replayed: reload the case); `CASE_VERSION_CONFLICT` (another writer changed the case while this turn ran; nothing committed); `CASE_TERMINAL` (the case is resolved or closed and refuses new data, a status change or a file reclassification; a text-only question is still answered); `CASE_DELETE_IN_PROGRESS` (the case is being deleted; nothing of the turn committed: reload the case, and while it reads `deleting: true` show it read-only and read it again until it is gone (404) or `deleting` clears). */
             409: {
                 headers: {
                     /** @description Seconds, on `TURN_IN_PROGRESS` only: the longest the running turn can still hold its claim (an upper bound, not when it finishes). */
@@ -12281,6 +12231,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description The document is marked as being deleted, and this request could not confirm that the delete ended: the document is gone already, or the server finishes the delete later. No body. No list, search or read returns the document, and an edit of it answers 404. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Successful Response */
             204: {
                 headers: {
@@ -12296,6 +12253,23 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description `KNOWLEDGE_DELETE_OUTCOME_UNKNOWN`: the database did not confirm that the document was marked as being deleted, so whether it will be deleted is not known. Deleting it again is safe. No `Retry-After` is sent. Without an `x-error-code`: the delete failed before the mark, and the document stays, unchanged; the model-call traces of its conversions may be gone. */
+            500: {
+                headers: {
+                    "x-error-code"?: "KNOWLEDGE_DELETE_OUTCOME_UNKNOWN";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `KNOWLEDGE_DELETE_UNAVAILABLE`: the record that a delete starts with could not be stored. Nothing was cleared; retry after `Retry-After` seconds. `DATABASE_UNAVAILABLE`, with no `Retry-After`: the database could not be reached, or did not answer in time, when the document was read. Nothing was changed. */
+            503: {
+                headers: {
+                    "Retry-After"?: number;
+                    "x-error-code"?: "KNOWLEDGE_DELETE_UNAVAILABLE" | "DATABASE_UNAVAILABLE";
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -12636,6 +12610,17 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Told apart by `x-error-code`: `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through); `IDEMPOTENCY_KEY_REUSE` (the `Idempotency-Key` was used for a different request body: use a new key); `IDEMPOTENCY_REQUEST_IN_PROGRESS` (a request with this key is still being processed: wait, then reload, or retry with the same key, which waits again for the first request's answer; it may already have gone through). */
+            409: {
+                headers: {
+                    /** @description Seconds, only on a conflict that says to wait. */
+                    "Retry-After"?: number;
+                    /** @description Which conflict. */
+                    "x-error-code"?: "CASE_DELETE_IN_PROGRESS" | "DUPLICATE_REQUEST" | "IDEMPOTENCY_KEY_REUSE" | "IDEMPOTENCY_REQUEST_IN_PROGRESS";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -12713,6 +12698,17 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Told apart by `x-error-code`: `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through). */
+            409: {
+                headers: {
+                    /** @description Seconds, only on a conflict that says to wait. */
+                    "Retry-After"?: number;
+                    /** @description Which conflict. */
+                    "x-error-code"?: "CASE_DELETE_IN_PROGRESS" | "DUPLICATE_REQUEST";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -12748,6 +12744,17 @@ export interface operations {
                 headers: {
                     /** @description Which refusal; absent for the enterprise check. */
                     "x-error-code"?: "CASE_NOT_DRIVER";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Told apart by `x-error-code`: `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through). */
+            409: {
+                headers: {
+                    /** @description Seconds, only on a conflict that says to wait. */
+                    "Retry-After"?: number;
+                    /** @description Which conflict. */
+                    "x-error-code"?: "CASE_DELETE_IN_PROGRESS" | "DUPLICATE_REQUEST";
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -12793,6 +12800,17 @@ export interface operations {
                 headers: {
                     /** @description Which refusal; absent for the enterprise check. */
                     "x-error-code"?: "CASE_NOT_DRIVER";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Told apart by `x-error-code`: `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through); `IDEMPOTENCY_KEY_REUSE` (the `Idempotency-Key` was used for a different request body: use a new key); `IDEMPOTENCY_REQUEST_IN_PROGRESS` (a request with this key is still being processed: wait, then reload, or retry with the same key, which waits again for the first request's answer; it may already have gone through). */
+            409: {
+                headers: {
+                    /** @description Seconds, only on a conflict that says to wait. */
+                    "Retry-After"?: number;
+                    /** @description Which conflict. */
+                    "x-error-code"?: "CASE_DELETE_IN_PROGRESS" | "DUPLICATE_REQUEST" | "IDEMPOTENCY_KEY_REUSE" | "IDEMPOTENCY_REQUEST_IN_PROGRESS";
                     [name: string]: unknown;
                 };
                 content?: never;
