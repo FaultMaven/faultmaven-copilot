@@ -1,0 +1,46 @@
+import { describe, it, expect } from 'vitest';
+import { render } from '@testing-library/react';
+import { UserText } from '@faultmaven/copilot-ui/shared/ui/components/UserText';
+
+describe('UserText', () => {
+  it('sets fenced and inline code as code, and keeps the rest as typed', () => {
+    const { container } = render(
+      <UserText text={'Each is under its own `$` line.\n\n```\n$ kubectl get po\nNAME    READY\n```\n\nDone.'} />,
+    );
+    expect(container.querySelector('code')?.textContent).toBe('$');
+    expect(container.querySelector('pre')?.textContent).toBe('$ kubectl get po\nNAME    READY');
+    expect(container.textContent).not.toContain('`');
+    expect(container.textContent).toContain('Done.');
+  });
+
+  it('keeps line breaks and indentation, which the browser would otherwise collapse', () => {
+    const text = 'spec:\n  a: 1\n    b: 2';
+    const { container } = render(<UserText text={text} />);
+    const p = container.querySelector('p');
+    expect(p?.textContent).toBe(text);
+    expect(p?.className).toContain('whitespace-pre-wrap');
+  });
+
+  it('renders no markdown, redaction badge or HTML from what the user typed', () => {
+    const text = '# cat /etc/hosts\n__init__ [ERROR] arr[1]\n- a\n<img src=x onerror=alert(1)>';
+    const { container } = render(<UserText text={text} />);
+    expect(container.textContent).toBe(text);
+    expect(container.querySelector('h1, strong, ul, img, code')).toBeNull();
+  });
+
+  it('shows what follows the opening fence', () => {
+    const { container } = render(<UserText text={'```ERROR: refused\nat foo\n```'} />);
+    expect(container.textContent).toContain('ERROR: refused');
+  });
+
+  it('shows the blank line after a block once, as the block margin', () => {
+    const { container } = render(<UserText text={'```\na\n```\n\n  Done.\n\nBye.'} />);
+    expect(container.querySelector('p')?.textContent).toBe('  Done.\n\nBye.');
+  });
+
+  it('adds no empty paragraph between two blocks', () => {
+    const { container } = render(<UserText text={'```\na\n```\n\n```\nb\n```'} />);
+    expect(container.querySelectorAll('pre')).toHaveLength(2);
+    expect(container.querySelector('p')).toBeNull();
+  });
+});

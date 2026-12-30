@@ -142,7 +142,7 @@ describe('ChatInterface e2e', () => {
     );
 
     // Only one user message "hello" should be present
-    const helloNodes = screen.getAllByText((content, node) => node?.textContent === 'hello');
+    const helloNodes = screen.getAllByText('hello');
     expect(helloNodes.length).toBe(1);
 
     // Assistant response is rendered

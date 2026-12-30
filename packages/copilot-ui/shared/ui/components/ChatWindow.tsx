@@ -14,6 +14,7 @@ import InlineSourcesRenderer from "./InlineSourcesRenderer";
 import MarkdownRenderer from "./MarkdownRenderer";
 import type { ConversationItem } from "../../../lib/optimistic";
 import { SuggestionCard } from "./SuggestionCard";
+import { UserText } from "./UserText";
 // EvidencePanel and EvidenceAnalysisModal removed — the case header's
 // "Evidence" and "Files" sections now provide this functionality in a
 // compact, integrated format.  See case-header/CaseDetails.tsx.
@@ -337,7 +338,7 @@ const ChatWindowComponent = function ChatWindow({
                     }`}
                   style={{ borderRadius: '8px 8px 0px 8px' }}
                 >
-                  <p className="break-words m-0 text-body">{item.question}</p>
+                  <UserText text={item.question} className="text-body" />
                   {/* Attachment indicator — one chip per attachment with source-aware icon */}
                   {item.attachments && item.attachments.length > 0 && (
                     <div className="flex flex-wrap items-center gap-1.5 mt-1.5 pt-1.5 border-t border-fm-border/50">
