@@ -1,6 +1,96 @@
 {
-  "contractVersion": "18.0.0",
+  "contractVersion": "19.8.1",
   "entries": [
+    {
+      "body": "Worker slots there are shared between enterprises first, then between the people of\neach. Someone a Slack service account names takes turns like any colleague. The\nheader still grants nothing, and a single-tenant deployment is unchanged.\n\nPATCH because no route, field or status changes.",
+      "level": "PATCH",
+      "title": "In a multi-tenant deployment, `X-FaultMaven-Requester` orders its person's jobs among everyone in the enterprise, not only among the Slack service account's.",
+      "version": "19.8.1"
+    },
+    {
+      "body": "Every client an account is signed in on shares its allowance. Per minute and per\nhour:\n* 10 and 60 for costly work: turns, titles, document conversion, creating, editing\n  and publishing runbooks, and semantic search. 60 and 600 for the service account\n  of a Slack workspace.\n* 60 and 600 for other writes. 300 and 3,000 for that service account.\n* 120 and 1,200 for reads.\nSemantic searches by callers who are not signed in share 10 and 60 per address.\nA refusal is the same 429 with `Retry-After` as before. `X-RateLimit-Policy` names\nthe limit, with new names: `per_account_costly`, `per_account_costly_slack`,\n`per_account_write`, `per_account_write_slack`, `per_account_read`,\n`per_address_costly`, and each with `_hourly`. The overall limit per address,\n`global`, is unchanged.\n\nA turn sent with an `Idempotency-Key` counts as a write each time it is sent, and\nas costly work only when it runs. Asking again about a turn that is running or\ncommitted is a write. A turn that failed and runs again is costly again.\n\nMINOR because no route, field or status changes, and every client already handles\nthis 429.",
+      "level": "MINOR",
+      "title": "The request rate limits are per account, and costly work, other writes and reads each have their own.",
+      "version": "19.8.0"
+    },
+    {
+      "body": "How many tenants an operator asked to erase over a day ago that are not gone: 0 in\na healthy deployment, null when they could not be counted. MINOR: one added field.",
+      "level": "MINOR",
+      "title": "`deletion_records` in `GET /admin/config/status` gains `enterprises_marked_over_a_day` (#3569).",
+      "version": "19.7.0"
+    },
+    {
+      "body": "A start replays the completed deletes, so that a restore brings nothing deleted\nback. Both fields are set while an operator's order to start without that is in\nforce, and null otherwise. MINOR: two added fields.",
+      "level": "MINOR",
+      "title": "`deletion_records` in `GET /admin/config/status` gains `replay_skipped_until` and `replay_skipped_reason` (#3566).",
+      "version": "19.6.0"
+    },
+    {
+      "body": "`GET /knowledge/documents/{document_id}` and `/snippet` answer 500. `PUT` and\n`DELETE` answer 503 `DATABASE_UNAVAILABLE` when the database could not be reached\nor did not answer in time, else 500. Bulk update and bulk delete, which listed the\ndocument as not found, answer 500 with nothing changed. 404 means only absent or\nnot visible. MINOR: clients treat a 404 of these routes as a failed request.",
+      "level": "MINOR",
+      "title": "A document that could not be read answers 500 or 503, not 404 (#3566).",
+      "version": "19.5.0"
+    },
+    {
+      "body": "For a document that is not a shipped runbook, as 19.3.0 for a case:\n* 202, with no body: the document is marked as being deleted. It is gone already, or\n  the server finishes the delete later; no read or search returns it meanwhile.\n* 503, with `Retry-After`: the record a delete starts with could not be stored.\n  Nothing was cleared.\n* 500 with that code: whether it was marked is not known. A retry is safe.\n* The delete also removes the drafts the document was published from, which it kept,\n  and it answers 202, not 204, when its search index cannot be cleared.\n* `finishing_count` is how many of `deleted_count` the server may still finish.\n\nMINOR because the one client that deletes documents, the dashboard, survives it: it\ntakes any 2xx as deleted and reads no body.",
+      "level": "MINOR",
+      "title": "`DELETE /knowledge/documents/{document_id}` answers 202, 503 `KNOWLEDGE_DELETE_UNAVAILABLE` and 500 `KNOWLEDGE_DELETE_OUTCOME_UNKNOWN`, and the bulk delete's answer gains `finishing_count` (#3566).",
+      "version": "19.4.0"
+    },
+    {
+      "body": "A case delete now marks its case, so what 19.1.0 says of a marked case applies.\n* 202, with no body: the case is marked, and the request could not confirm that the\n  delete ended. The case is gone already (404), or the server finishes the delete\n  later; until then it is in no list or search, takes no write, and reads\n  `deleting: true`. A delete confirmed in the request still answers 204.\n* 500 `CASE_DELETE_OUTCOME_UNKNOWN`, with no `Retry-After`: the database did not\n  answer when the case was being marked. A retry is safe.\n* 503 `CASE_DELETE_UNAVAILABLE` is also sent when the record a delete starts with\n  could not be stored. Nothing was cleared.\n* Before a 409 `CASE_WORK_IN_PROGRESS` or that 503 the case is read again: if\n  another delete ended meanwhile the answer is 204, and if it marked the case, 202.\n* The 403 and the 409 `DUPLICATE_REQUEST` it already answered are declared.\n\nMINOR because the one client that deletes a case, the extension, survives it: it\ntakes any 2xx as deleted and reads no body, and by then the case has left every\nlist. It shows the new 500 as it shows any failed delete.",
+      "level": "MINOR",
+      "title": "`DELETE /cases/{case_id}` answers 202 when the case is marked as being deleted but its delete is not confirmed to have ended, and 500 `CASE_DELETE_OUTCOME_UNKNOWN` when whether it was marked is not known (#3566).",
+      "version": "19.3.0"
+    },
+    {
+      "body": "Nothing writes a record or marks a delete yet. MINOR: one added field.",
+      "level": "MINOR",
+      "title": "`GET /admin/config/status` gains `deletion_records`: the store for the record of a delete, its last write, and the deletes not finished (#3566).",
+      "version": "19.2.0"
+    },
+    {
+      "body": "Nothing marks a case yet, so no answer changes until a later version does.\n* The write routes on a case and on its reports declare the 409 the turn and\n  title routes already answer: reload the case, and do not retry while it reads\n  `deleting: true`. What the request had already saved goes with the case.\n  `DELETE /cases/{case_id}` is not one of them.\n* The routes that declared no 409 before, with `PUT /cases/{case_id}`, the\n  driver, title and close routes and the user delete, now list each code the\n  request-protection layer already answered them with: `DUPLICATE_REQUEST`, and\n  on a POST `IDEMPOTENCY_KEY_REUSE` and `IDEMPOTENCY_REQUEST_IN_PROGRESS`, with\n  `Retry-After`. The classification route's 409 without a code, for evidence\n  with no stored file, is described.\n* `deleting` is true for a marked case for as long as the case exists, and\n  still best-effort for one that is not marked. The case's other reads answer\n  as before.\n\nMINOR because every client survives it: `deleting` keeps its type, and a client\nthat does not know the code on these routes shows their existing error.",
+      "level": "MINOR",
+      "title": "Every write to a case marked as being deleted answers 409 `CASE_DELETE_IN_PROGRESS`, `GET /cases/{case_id}` reads `deleting: true` for it, and it leaves every case list and search (#3566).",
+      "version": "19.1.0"
+    },
+    {
+      "body": "MAJOR: five operations are gone.\n* `GET /cases/{case_id}/data` answered an empty list for a case with files.\n* `GET /cases/{case_id}/data/{data_id}` answered an invented record for any id.\n* `DELETE /cases/{case_id}/data/{data_id}` answered 204 and deleted nothing.\n* `POST /cases/{case_id}/data` and `POST /cases/{case_id}/queries` always\n  answered 410.\nA case's files are read at `GET /cases/{case_id}/uploaded-files` and\n`/uploaded-files/{file_id}`; a question or a file is sent as a turn, `POST\n/cases/{case_id}/turns`. No route deletes one file from a case. No released\nfirst-party client calls any of the five.",
+      "level": "MAJOR",
+      "title": "The case data routes that did nothing are removed, with the retired `POST /cases/{case_id}/queries` (#3564).",
+      "version": "19.0.0"
+    },
+    {
+      "body": "On `POST` and `DELETE` under `/admin/users/{user_id}/roles`.\nNothing was saved and no token was revoked: reload the user and try again. The\nearlier change used to be undone without a word. The code is the `x-error-code`;\nthe `POST`'s other 409, a role already held, has none and keeps its body. The\nstatus is new on the `DELETE`.",
+      "level": "MINOR",
+      "title": "A role change made while the account's roles or enterprise changed is refused with a 409 `ACCOUNT_CHANGED` (#3551).",
+      "version": "18.5.0"
+    },
+    {
+      "body": "On `POST /admin/users/{user_id}/deactivate`, `POST` and `DELETE` on\n`/admin/users/{user_id}/roles`, and `POST /auth/users/{user_id}/revoke-tokens`.\nThe status is the one sent before; the code and the sentence are new, and there\nis no `Retry-After`. `REVOCATION_UNCONFIRMED`: earlier tokens are refused, but a\nsession started shortly before or during the request may still be active.\n`REVOCATION_NOT_IN_FORCE`: no revocation was confirmed; treat the user's\nexisting tokens as valid until they expire. With either code the first three\nroutes saved their change, so a client offers the revoke-tokens route, never a\nrepeat. A 500 with no code is unchanged.",
+      "level": "MINOR",
+      "title": "A role change, deactivation or token revocation whose revocation did not finish is a 500 with an `x-error-code` (#3220).",
+      "version": "18.4.0"
+    },
+    {
+      "body": "What each request keeps of a worker's answer once the worker's slot\nis free: the prepared document, the runbook gate's errors and warnings, a\nsearch's matched text, a stored extract with its metadata. The number of requests at\nonce bounds it, not the slots, so it is outside `job_caps_bytes`. Every figure\nis unchanged. No first-party client reads the list.",
+      "level": "MINOR",
+      "title": "`container_memory.unbounded_terms` on `GET /admin/config/status` gains the value `held_answers`, always present (#3128).",
+      "version": "18.3.0"
+    },
+    {
+      "body": "* `POST /cases/{case_id}/turns`: a turn whose text redaction could not\n  read for secrets within its time limit answers **422** with `x-error-code:\n  REDACTION_LIMIT` and no `Retry-After`; nothing was sent to the AI provider\n  and nothing was saved. The remedy is a smaller message. The limit is reached\n  by text of several megabytes, or built to be slow to read. A 422 is already\n  this route's answer to a message it cannot take. The document conversion\n  route answers the same for a document.\n* `POST /knowledge/documents` and `PUT /knowledge/documents/{document_id}`: a\n  `title` over 512 characters is a **422** before anything is written. It was\n  cut to 512 without a word. No first-party form sends one.\n* `features.redaction_within_limits` is one more key in the existing\n  `Dict[str, FeatureStatus]`: false once redaction, on the replica that\n  answers, met a limit and withheld text unread; the description counts them.",
+      "level": "MINOR",
+      "title": "A message too costly to check for secrets is a 422 `REDACTION_LIMIT`, an over-long document title a 422, and `GET /admin/config/status` reports `features.redaction_within_limits`.",
+      "version": "18.2.0"
+    },
+    {
+      "body": "A resolved or closed case's `root_cause.cause_assurance` on the `/ui`\nresponse is now the grade the case's outcome record holds, no longer graded\nagain from the causal graph on each read. When the record holds no grade, or no\nrecord was folded under the case's state, the field reads `unrecorded`, a new\nvalue of this string field, and `cause_overclaim` is false. Nothing else moves:\non a record that holds its grade the value is the one served before. No\nfirst-party client reads the field.",
+      "level": "MINOR",
+      "title": "`RootCauseSummary.cause_assurance` is read from the case's outcome record and gains the value `unrecorded` (#3216).",
+      "version": "18.1.0"
+    },
     {
       "body": "MAJOR: request fields were removed and a body that was accepted is now\nrefused. `LLMConfigUpdateRequest` loses `primary_provider` (now\n`roles.chat.provider`), `fallback_chain` (never read) and `model` (now\n`roles.<role>.model`), and refuses any field it does not declare (422\n`extra_forbidden`), so a body of the old shape is a 422, never a 200 \"No changes\nrequested\". It gains `roles`, an object keyed by role (chat, classifier,\nsynthesis, knowledge, da, structured_output) of `{provider?, model?}`, which\nalso refuses unknown fields: a `provider` stores `<role>_provider` and, given\nwithout a `model`, stores `<role>_model` blank; an empty `provider` stores it\nblank (the role follows chat; a 422 for chat); a `model` stores `<role>_model`,\nempty meaning the provider's default. It gains `strict_mode` (stores\n`strict_provider_mode`) and `reset`, a list of stored keys to remove, each back\nto the environment's value, a role's provider taking its stored model with it.\n`provider_name` and `api_key` now go together: one without the other is a 422,\nand so is a key for a provider that takes none (`local`), which was stored under\na key nothing applies.\nThe write is stateless: nothing is judged against the stored chat provider.\n`LLMConfigUpdateResponse` gains `reset_keys` (the keys removed) and `applied`\n(false: stored, but this replica's reload refused it; the message says why).\nEvery refusal is a 422 and stores and removes nothing: an unknown role or\nprovider; a key both set and reset; a reset key that is not stored; a\nconfiguration the next start would refuse; and a write that would add an\nunlisted model on a closed catalogue to what the roles run, judged against the\nsettings before it (so a chat-provider switch that strands a following role's\nmodel is refused, and a model already running unlisted blocks no other save).\nThe standalone 403's text names the variables the body asked for; it is not\nstructure. One first-party client is affected: the dashboard's LLM Settings\npage, both its saves (the provider switch and the per-card model and key\nsaves). Copilot and the Slack agent do not call this route.",
       "level": "MAJOR",
