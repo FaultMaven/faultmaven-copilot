@@ -19,7 +19,8 @@
     "tailwind-preset.cjs",
     "tsconfig.json",
     "turn-label.ts",
-    "types"
+    "types",
+    "user-text.ts"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",

@@ -332,6 +332,13 @@ outcome, `RunbookCreator._run_runbook_conversion` in
 `milestone_engine/runbook_creation.py`); those strings live in the backend and
 have been reworded before — cite the function, do not quote them.
 
+**A `question` renders through `UserText`, never as markdown and never through
+`InlineSourcesRenderer`.** Users paste logs and YAML: markdown turns `# cat x`
+into a heading and `__init__` into bold, and `cleanResponseText` turns `[ERROR]`
+into a redaction badge. Text is shown as typed; only fences and inline code are
+set as code (`lib/utils/user-text.ts`). The Dashboard's Transcript tab reaches
+the same component through `user-text.ts`.
+
 Invariants when touching the mapper:
 
 1. **No committed row may render nothing.** `notice` gives every role a slot,

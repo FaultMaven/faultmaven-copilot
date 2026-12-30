@@ -243,8 +243,9 @@ github:FaultMaven/faultmaven-copilot#<sha>&path:packages/copilot-ui
 pnpm fetches `https://codeload.github.com/FaultMaven/faultmaven-copilot/tar.gz/<sha>`,
 extracts the subdirectory, and records both the tarball and the path in the
 lockfile. The package's `files` list is honoured, so a consumer receives
-`index.ts`; the four root modules a host imports without the entry
-(`contract.ts`, `turn-label.ts`, `deleting.ts` and `mermaid-config.ts`);
+`index.ts`; the five root modules a host imports without the entry
+(`contract.ts`, `turn-label.ts`, `deleting.ts`, `user-text.ts` and
+`mermaid-config.ts`);
 `lib/`, `shared/`, `types/`, `styles/`, `public/`, `tailwind-preset.cjs`,
 `tsconfig.json` and `config.ts` — and none of this repository's tests, docs
 or extension.
