@@ -134,17 +134,22 @@ export const SeverityChip: React.FC<{ severity: string | null }> = ({ severity }
 
 // ==================== Assurance grade ====================
 
+interface AssuranceLabel {
+  label: string;
+  colorClass: string;
+  dotClass: string;
+  title: string;
+}
+
 /**
  * Read-time label for the engine's cause-assurance grade (#572 / INV-28). The
  * cause text (RCC) is LLM-authored and may over-claim certainty; the grade is
  * the graph-derived truth. Shown beside the cause so a confident-sounding
  * conclusion is never presented above its actual assurance. `confirmed` is the
- * clean top grade and renders no chip — only the held-back grades are labeled.
+ * clean top grade and the only one that renders no chip, so a cause shown without
+ * a chip reads as confirmed: every other grade must be labeled (#449).
  */
-export const ASSURANCE_CONFIG: Record<
-  string,
-  { label: string; colorClass: string; dotClass: string; title: string }
-> = {
+const ASSURANCE_CONFIG: Record<string, AssuranceLabel> = {
   mechanistic: {
     label: 'Mechanistic',
     colorClass: 'text-fm-info',
@@ -161,15 +166,41 @@ export const ASSURANCE_CONFIG: Record<
       'Stated by the assistant; this conclusion was not validated in the causal ' +
       'analysis.',
   },
+  unrecorded: {
+    label: 'Not graded',
+    colorClass: 'text-fm-text-secondary',
+    dotClass: 'bg-fm-text-secondary',
+    title: 'The case’s record holds no assurance grade for this cause, so it may not be confirmed.',
+  },
 };
+
+/** A grade published after this version: said to be unknown, never passed off as confirmed. */
+const UNKNOWN_GRADE: AssuranceLabel = {
+  label: 'Unknown grade',
+  colorClass: 'text-fm-text-secondary',
+  dotClass: 'bg-fm-text-secondary',
+  title: 'This version does not recognize the assurance grade of this cause, so it may not be confirmed.',
+};
+
+const assuranceLabel = (grade: string | null | undefined): AssuranceLabel | null =>
+  !grade || grade === 'confirmed' ? null : (ASSURANCE_CONFIG[grade] ?? UNKNOWN_GRADE);
+
+/** The contract's description of a root cause when the case concluded none. */
+const NO_ROOT_CAUSE = 'No root cause was recorded.';
+
+/** The grade to show beside a finished case's cause: none when it concluded no cause. */
+export const causeGrade = (
+  rootCause: { description?: string; cause_assurance?: string } | null | undefined,
+): string | null =>
+  rootCause?.description?.trim() === NO_ROOT_CAUSE ? null : (rootCause?.cause_assurance ?? null);
 
 /**
  * Whether a grade renders a visible chip. `confirmed` (the clean top grade) and
- * any unknown value render nothing, so callers can avoid wrapping an empty chip
- * in a spacing element. Single source of truth: the ASSURANCE_CONFIG keys.
+ * no grade render nothing, so callers can avoid wrapping an empty chip in a
+ * spacing element.
  */
 export const hasAssuranceLabel = (grade: string | null | undefined): boolean =>
-  !!grade && !!ASSURANCE_CONFIG[grade];
+  assuranceLabel(grade) !== null;
 
 /**
  * Assurance chip: colored dot + grade label, with an optional caution marker
@@ -180,9 +211,7 @@ export const AssuranceChip: React.FC<{
   grade: string | null | undefined;
   overclaim?: boolean | null;
 }> = ({ grade, overclaim }) => {
-  if (!grade) return null;
-  const config = ASSURANCE_CONFIG[grade];
-  // `confirmed` (and any unknown grade) needs no read-time qualifier.
+  const config = assuranceLabel(grade);
   if (!config) return null;
 
   const title = overclaim

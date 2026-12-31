@@ -46,6 +46,7 @@ import {
   EmptyCircleIcon,
   CheckCircleIcon,
   AssuranceChip,
+  causeGrade,
   formatDuration,
   formatFileSize,
 } from './shared';
@@ -427,7 +428,7 @@ export const CaseDetails: React.FC<CaseDetailsProps> = ({
             {/* Read-time assurance label (#572/INV-28): the RCC text is
                 LLM-authored; the grade is the graph-derived truth beside it. */}
             <AssuranceChip
-              grade={caseData.root_cause?.cause_assurance}
+              grade={causeGrade(caseData.root_cause)}
               overclaim={caseData.root_cause?.cause_overclaim}
             />
           </span>
