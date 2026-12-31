@@ -10,6 +10,29 @@ interface UserTextProps {
 /** Backticks nobody sees, still in the text: a copied command is the one typed. */
 const Mark: React.FC<{ mark: string }> = ({ mark }) => <span className="text-[0px]">{mark}</span>;
 
+/** The blank lines after a line of text; the newline ending that line stays with it. */
+const BLANK_LINES = /(\n(?:[^\S\n]*\n)+)/;
+
+/**
+ * Prose as typed, each blank line set at the height of the reply's paragraph
+ * margin (`mb-2`) and not at a full line. The newlines stay in the text, so a
+ * copied message has the blank lines the user typed.
+ */
+const Prose: React.FC<{ text: string }> = ({ text }) => (
+  <>
+    {text.split(BLANK_LINES).map((piece, i) =>
+      i % 2 === 1 ? (
+        <React.Fragment key={i}>
+          {'\n'}
+          <span className="block leading-[8px]">{piece.slice(1)}</span>
+        </React.Fragment>
+      ) : (
+        piece
+      ),
+    )}
+  </>
+);
+
 const Block: React.FC<{ block: UserTextBlock; afterCode: boolean }> = ({ block, afterCode }) => {
   if (block.kind === 'code') {
     return (
@@ -37,9 +60,7 @@ const Block: React.FC<{ block: UserTextBlock; afterCode: boolean }> = ({ block, 
             <Mark mark={part.mark} />
           </code>
         ) : (
-          <React.Fragment key={i}>
-            {i === 0 && afterCode ? part.text.replace(/^\n/, '') : part.text}
-          </React.Fragment>
+          <Prose key={i} text={i === 0 && afterCode ? part.text.replace(/^\n/, '') : part.text} />
         ),
       )}
     </p>

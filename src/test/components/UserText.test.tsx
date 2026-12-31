@@ -22,6 +22,15 @@ describe('UserText', () => {
     expect(p?.className).toContain('whitespace-pre-wrap');
   });
 
+  it('sets blank lines at the paragraph gap of a reply, and keeps them in the text', () => {
+    const text = 'One\ntwo\n\nThree `x`\n \n\nFour';
+    const { container } = render(<UserText text={text} />);
+    const gaps = [...container.querySelectorAll('span.block')];
+    expect(gaps.map((gap) => gap.textContent)).toEqual(['\n', ' \n\n']);
+    gaps.forEach((gap) => expect(gap.className).toContain('leading-[8px]'));
+    expect(container.textContent).toBe(text);
+  });
+
   it('renders no markdown, redaction badge or HTML from what the user typed', () => {
     const text = '# cat /etc/hosts\n__init__ [ERROR] arr[1]\n- a\n<img src=x onerror=alert(1)>';
     const { container } = render(<UserText text={text} />);
