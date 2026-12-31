@@ -124,6 +124,9 @@ export interface paths {
          *     widen all of those at once. Keeping the elevated path separate is also what
          *     makes the Standalone All Cases view openable (#846) without touching the
          *     user-facing route.
+         *
+         *     An archived case answers 409 ``CASE_ARCHIVED``, and so does its transcript:
+         *     once its live data is cleared, it would show as a case that held nothing.
          */
         get: operations["open_case_content_api_v1_admin_cases__case_id__get"];
         put?: never;
@@ -1518,6 +1521,14 @@ export interface paths {
          *     While a delete of the case runs, `deleting` is true: show the case
          *     read-only and read it again until it is gone (404) or `deleting` clears
          *     (#2510).
+         *
+         *     For an archived case `archive` is set, `description` is a fixed text, the
+         *     counts are 0, `escalated` is false and `current_turn` is `investigation_turn`:
+         *     its title, state, how it ended, milestones, creator, driver and shares
+         *     stay. What it held is in `GET /cases/{case_id}/record`. Every other route
+         *     that returns its content, and every write but a delete and an unshare,
+         *     answers 409 `CASE_ARCHIVED`. From 14 days before a finished case can be
+         *     archived, `archives_at` says when.
          */
         get: operations["get_case_api_v1_cases__case_id__get"];
         /**
@@ -1575,10 +1586,11 @@ export interface paths {
          *     Any other reader — the driver included — is refused with 403.
          *
          *     While a turn on the case, or work one started (its upload links, evidence
-         *     indexing, a runbook draft), or a title generation on the case is still
-         *     running, on any server, the delete answers 409 `CASE_WORK_IN_PROGRESS`
-         *     with `Retry-After` and clears nothing. A turn or a title generation sent
-         *     while the delete runs is refused with 409 `CASE_DELETE_IN_PROGRESS`, and
+         *     indexing, a runbook draft), a title generation, a report being generated or
+         *     another write to its title, description or reports, or its archiving, is
+         *     still running, on any server, the delete answers 409 `CASE_WORK_IN_PROGRESS`
+         *     with `Retry-After` and clears nothing. Any of them but the archiving, sent
+         *     while the delete runs, is refused with 409 `CASE_DELETE_IN_PROGRESS`, and
          *     `GET /cases/{case_id}` reads `deleting: true` while the delete's tombstone
          *     stands: until it is removed or lapses, or the case is gone (404) (#2510).
          *     If whether work is in flight cannot be read (#2096), or the record that a
@@ -1765,8 +1777,8 @@ export interface paths {
          *       own carries ``CASE_NOT_FOUND`` (#2806).
          *     - ``409`` — evidence has no backing file (``ConflictError`` with
          *       ``conflict_reason="no_backing_file"``, no code), the case is being deleted
-         *       (``CASE_DELETE_IN_PROGRESS``), or this session sent the same request
-         *       moments ago (``DUPLICATE_REQUEST``).
+         *       (``CASE_DELETE_IN_PROGRESS``) or archived (``CASE_ARCHIVED``), or this
+         *       session sent the same request moments ago (``DUPLICATE_REQUEST``).
          *     - ``403`` ``CASE_NOT_DRIVER`` — the caller reads the case but does not
          *       drive it (``CaseNotDriverError``, ADR-020 D2). A driver who can no
          *       longer read it gets the case's 404.
@@ -1792,6 +1804,29 @@ export interface paths {
          *     Supports pagination and includes metadata about message retrieval status.
          */
         get: operations["get_case_messages_enhanced_api_v1_cases__case_id__messages_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cases/{case_id}/record": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Case Record
+         * @description Read the record of an archived case
+         *
+         *     Whoever may read the case may read its record; that is checked at every read.
+         *     The text is given only when it is exactly what was archived.
+         */
+        get: operations["get_case_record_api_v1_cases__case_id__record_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1986,6 +2021,9 @@ export interface paths {
          *       was written. The call holds the case's in-flight lease while it
          *       generates and writes the title, as a turn does, so a delete of the case
          *       meanwhile answers 409 ``CASE_WORK_IN_PROGRESS`` (#2580).
+         *     - 409 ``CASE_ARCHIVED``: the case is archived; no title was written.
+         *     - 503 ``CASE_ARCHIVE_IN_PROGRESS`` + ``Retry-After``: the case is being
+         *       archived; no title was written (#3576).
          *     - 409 ``IDEMPOTENCY_KEY_REUSE``: the ``Idempotency-Key`` was used for a
          *       different request body; nothing was generated or written.
          *     - 409 ``IDEMPOTENCY_REQUEST_IN_PROGRESS`` + ``Retry-After``: a request
@@ -1998,7 +2036,7 @@ export interface paths {
          *       a title (pre-LLM length gate, or LLM + fallback both fail).
          *       Clients SHOULD keep the existing title unchanged and may retry
          *       later.
-         *     - 503: the check that keeps sensitive data out of titles could not run
+         *     - 503, unlabelled: the check that keeps sensitive data out of titles could not run
          *       (a server-side dependency is unavailable), so no title was written.
          *       The detail is generic. Clients SHOULD keep the existing title and may
          *       retry later.
@@ -2070,7 +2108,10 @@ export interface paths {
          *     case (#2096). While `GET /cases/{case_id}` reads `deleting: true`, show
          *     the case read-only and read it again until it is gone (404) or `deleting`
          *     clears (#2510). The other 409s, `CASE_VERSION_CONFLICT`, `CASE_TERMINAL` and
-         *     `IDEMPOTENCY_REPLAY_UNAVAILABLE`, are described with the 409 response.
+         *     `IDEMPOTENCY_REPLAY_UNAVAILABLE`, are described with the 409 response. An
+         *     archived case answers 409 `CASE_ARCHIVED`, a used key included. While a
+         *     case is being archived a turn answers 503 `CASE_ARCHIVE_IN_PROGRESS` with
+         *     `Retry-After`, and `deleting` stays false (#3576).
          *
          *     **Timing.** `limits.turnResponseBoundSeconds` on
          *     `GET /api/v1/meta/capabilities` is the NOMINAL bound on this route's answer
@@ -4587,6 +4628,17 @@ export interface components {
          */
         CaseAccess: "read" | "write";
         /**
+         * CaseArchive
+         * @description That a case is archived, and since when.
+         */
+        CaseArchive: {
+            /**
+             * Archived At
+             * Format: date-time
+             */
+            archived_at: string;
+        };
+        /**
          * CaseClosureView
          * @description Why a CLOSED case ended, as its terminal outcome record states it.
          */
@@ -4648,6 +4700,13 @@ export interface components {
          * @description Detailed case information for single case view.
          */
         CaseDetail: {
+            /** @description Set when the case is archived: it is read-only and in no list or search. On `GET /cases/{case_id}` its `description` is then a fixed text, its counts are 0 and `escalated` is false, which says nothing about what the case held, and `current_turn` is `investigation_turn`. `GET /cases/{case_id}/record` holds the content; every other read of it answers 409 `CASE_ARCHIVED`. Null for a case that is not archived. */
+            archive?: components["schemas"]["CaseArchive"] | null;
+            /**
+             * Archives At
+             * @description The earliest time this finished case can be archived, in UTC: 90 days after the latest of its end, its last user turn and an undo of its archiving, and never before the server's start date. A daily job archives the case at its next run after that, so the time can be in the past: the case is then due to be archived. A new turn moves it. Null until 14 days before it, for a case that is not finished, is archived or is being deleted, and on a server that archives nothing. Set on `GET /cases/{case_id}`; null on every other surface that embeds `CaseDetail`.
+             */
+            archives_at?: string | null;
             /** Case Id */
             case_id: string;
             /** Closed At */
@@ -4844,6 +4903,22 @@ export interface components {
              * @description The solution row's label, read from the outcome record alone: "Verified" when the record shows `solution_verified`, "Confirmed to work" when the outcome record folded under CLOSED with `resolution_declined`, else "Not verified". Set for every case with an outcome record. Display copy, not contract: its text may change in any release.
              */
             solution_label?: string | null;
+        };
+        /**
+         * CaseRecord
+         * @description The record of an archived case.
+         */
+        CaseRecord: {
+            /**
+             * Archived At
+             * Format: date-time
+             */
+            archived_at: string;
+            /**
+             * Text
+             * @description The case as a person reads it: title, description, state, conversation, file names, evidence summaries, hypotheses, proposed solutions and reports. Plain text: never render it as Markdown or HTML. It can hold control characters.
+             */
+            text: string;
         };
         /**
          * CaseReport
@@ -5647,6 +5722,11 @@ export interface components {
              * @description 'local' or 'oauth'
              */
             auth_mode: string;
+            /**
+             * Case Archiving Start Date
+             * @description No case is archived before this day begins, at 00:00 UTC (CASE_ARCHIVING_START_DATE). Null: no case is archived.
+             */
+            case_archiving_start_date?: string | null;
             /** @description The jobs' address-space caps for this configuration (Principle 14, Container memory) beside the container's cgroup memory limit and OOM grouping, and whether the caps alone exceed it. */
             container_memory: components["schemas"]["ContainerMemoryStatus"];
             /** @description The bounds in force on a database that stops answering: the PostgreSQL command, connect and statement timeouts the engine was built with, and the deadline on the token-revocation read. */
@@ -8618,6 +8698,15 @@ export interface operations {
                     "application/json": components["schemas"]["AdminCaseContentResponse"];
                 };
             };
+            /** @description `x-error-code: CASE_ARCHIVED`: the case is archived, so a write, or a read of its content, was refused: do not retry; `GET /cases/{case_id}` still answers, with `archive` set. */
+            409: {
+                headers: {
+                    /** @description Which conflict. */
+                    "x-error-code"?: "CASE_ARCHIVED";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -8670,6 +8759,15 @@ export interface operations {
                 headers: {
                     /** @description Present when the case was deleted mid-read. */
                     "x-error-code"?: "CASE_NOT_FOUND";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `x-error-code: CASE_ARCHIVED`: the case is archived, so a write, or a read of its content, was refused: do not retry; `GET /cases/{case_id}` still answers, with `archive` set. */
+            409: {
+                headers: {
+                    /** @description Which conflict. */
+                    "x-error-code"?: "CASE_ARCHIVED";
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -10193,13 +10291,13 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Told apart by `x-error-code`: `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through); `IDEMPOTENCY_KEY_REUSE` (the `Idempotency-Key` was used for a different request body: use a new key); `IDEMPOTENCY_REQUEST_IN_PROGRESS` (a request with this key is still being processed: wait, then reload, or retry with the same key, which waits again for the first request's answer; it may already have gone through). */
+            /** @description Told apart by `x-error-code`: `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `CASE_ARCHIVED` (the case is archived, so a write, or a read of its content, was refused: do not retry; `GET /cases/{case_id}` still answers, with `archive` set); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through); `IDEMPOTENCY_KEY_REUSE` (the `Idempotency-Key` was used for a different request body: use a new key); `IDEMPOTENCY_REQUEST_IN_PROGRESS` (a request with this key is still being processed: wait, then reload, or retry with the same key, which waits again for the first request's answer; it may already have gone through). */
             409: {
                 headers: {
                     /** @description Seconds, only on a conflict that says to wait. */
                     "Retry-After"?: number;
                     /** @description Which conflict. */
-                    "x-error-code"?: "CASE_DELETE_IN_PROGRESS" | "DUPLICATE_REQUEST" | "IDEMPOTENCY_KEY_REUSE" | "IDEMPOTENCY_REQUEST_IN_PROGRESS";
+                    "x-error-code"?: "CASE_DELETE_IN_PROGRESS" | "CASE_ARCHIVED" | "DUPLICATE_REQUEST" | "IDEMPOTENCY_KEY_REUSE" | "IDEMPOTENCY_REQUEST_IN_PROGRESS";
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -10297,13 +10395,13 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Conflict; this request wrote nothing. A description edit that finds the case terminal, or a lost race, after the case was read answers the shared conflict body (`error`, `detail`, `status_code`, `resource_type`, `resource_id`, `conflict_reason`: `already_closed` or `concurrent_update`); the turn route's `x-expected-version` and `x-actual-version` are not sent. Told apart by `x-error-code`: `CASE_TERMINAL` (the case is already resolved or closed, and read-only); `CASE_VERSION_CONFLICT` (with `conflict_reason: concurrent_update`: the case changed meanwhile; reload and retry); `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through). */
+            /** @description Conflict; this request wrote nothing. A description edit that finds the case terminal, or a lost race, after the case was read answers the shared conflict body (`error`, `detail`, `status_code`, `resource_type`, `resource_id`, `conflict_reason`: `already_closed` or `concurrent_update`); the turn route's `x-expected-version` and `x-actual-version` are not sent. Told apart by `x-error-code`: `CASE_TERMINAL` (the case is already resolved or closed, and read-only); `CASE_VERSION_CONFLICT` (with `conflict_reason: concurrent_update`: the case changed meanwhile; reload and retry); `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `CASE_ARCHIVED` (the case is archived, so a write, or a read of its content, was refused: do not retry; `GET /cases/{case_id}` still answers, with `archive` set); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through). */
             409: {
                 headers: {
                     /** @description Seconds, only on a conflict that says to wait. */
                     "Retry-After"?: number;
                     /** @description Which conflict. */
-                    "x-error-code"?: "CASE_TERMINAL" | "CASE_VERSION_CONFLICT" | "CASE_DELETE_IN_PROGRESS" | "DUPLICATE_REQUEST";
+                    "x-error-code"?: "CASE_TERMINAL" | "CASE_VERSION_CONFLICT" | "CASE_DELETE_IN_PROGRESS" | "CASE_ARCHIVED" | "DUPLICATE_REQUEST";
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -10316,6 +10414,16 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description Told apart by `x-error-code`: `CASE_ARCHIVE_IN_PROGRESS` (the case is being archived: nothing ran and nothing was saved; send the same request again after `Retry-After` seconds); `REVOCATION_STATE_UNKNOWN` (the authentication every route requires could not read the token revocation store: nothing ran; retry after `Retry-After` seconds). A 503 with no `x-error-code` is an unlabelled one: a service the route depends on is not available. */
+            503: {
+                headers: {
+                    /** @description Seconds; never with an unlabelled 503. */
+                    "Retry-After"?: number;
+                    "x-error-code"?: "CASE_ARCHIVE_IN_PROGRESS" | "REVOCATION_STATE_UNKNOWN";
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -10353,7 +10461,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description `CASE_WORK_IN_PROGRESS`: a turn on the case, or work one started, or a title generation on the case is still running, or another delete of it is. Nothing was cleared; retry after `Retry-After` seconds. `DUPLICATE_REQUEST`: this session sent the same request moments ago, and this one did nothing; the first may already have gone through. */
+            /** @description `CASE_WORK_IN_PROGRESS`: a turn on the case, or work one started, or a title generation or a write to its title, description or reports is still running, or another delete or the archiving of it is. Nothing was cleared; retry after `Retry-After` seconds. `DUPLICATE_REQUEST`: this session sent the same request moments ago, and this one did nothing; the first may already have gone through. */
             409: {
                 headers: {
                     /** @description Seconds. On `CASE_WORK_IN_PROGRESS`, until the work's current lease lapses unless renewed: the work may run longer, and a retry may be refused again. */
@@ -10422,6 +10530,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description `x-error-code: CASE_ARCHIVED`: the case is archived, so a write, or a read of its content, was refused: do not retry; `GET /cases/{case_id}` still answers, with `archive` set. */
+            409: {
+                headers: {
+                    /** @description Which conflict. */
+                    "x-error-code"?: "CASE_ARCHIVED";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -10477,13 +10594,13 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Told apart by `x-error-code`: `CASE_TERMINAL` (the case is already resolved or closed, and read-only); `CASE_VERSION_CONFLICT` (with `conflict_reason: concurrent_update`: the case changed meanwhile; reload and retry); `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through); `IDEMPOTENCY_KEY_REUSE` (the `Idempotency-Key` was used for a different request body: use a new key); `IDEMPOTENCY_REQUEST_IN_PROGRESS` (a request with this key is still being processed: wait, then reload, or retry with the same key, which waits again for the first request's answer; it may already have gone through). */
+            /** @description Told apart by `x-error-code`: `CASE_TERMINAL` (the case is already resolved or closed, and read-only); `CASE_VERSION_CONFLICT` (with `conflict_reason: concurrent_update`: the case changed meanwhile; reload and retry); `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `CASE_ARCHIVED` (the case is archived, so a write, or a read of its content, was refused: do not retry; `GET /cases/{case_id}` still answers, with `archive` set); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through); `IDEMPOTENCY_KEY_REUSE` (the `Idempotency-Key` was used for a different request body: use a new key); `IDEMPOTENCY_REQUEST_IN_PROGRESS` (a request with this key is still being processed: wait, then reload, or retry with the same key, which waits again for the first request's answer; it may already have gone through). */
             409: {
                 headers: {
                     /** @description Seconds, only on a conflict that says to wait. */
                     "Retry-After"?: number;
                     /** @description Which conflict. */
-                    "x-error-code"?: "CASE_TERMINAL" | "CASE_VERSION_CONFLICT" | "CASE_DELETE_IN_PROGRESS" | "DUPLICATE_REQUEST" | "IDEMPOTENCY_KEY_REUSE" | "IDEMPOTENCY_REQUEST_IN_PROGRESS";
+                    "x-error-code"?: "CASE_TERMINAL" | "CASE_VERSION_CONFLICT" | "CASE_DELETE_IN_PROGRESS" | "CASE_ARCHIVED" | "DUPLICATE_REQUEST" | "IDEMPOTENCY_KEY_REUSE" | "IDEMPOTENCY_REQUEST_IN_PROGRESS";
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -10496,6 +10613,16 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description Told apart by `x-error-code`: `CASE_ARCHIVE_IN_PROGRESS` (the case is being archived: nothing ran and nothing was saved; send the same request again after `Retry-After` seconds); `REVOCATION_STATE_UNKNOWN` (the authentication every route requires could not read the token revocation store: nothing ran; retry after `Retry-After` seconds); `DATABASE_UNAVAILABLE`, with no `Retry-After` (the database could not be reached or did not answer in time: the request may have been saved, so reload before retrying). A 503 with no `x-error-code` is an unlabelled one: a service the route depends on is not available. */
+            503: {
+                headers: {
+                    /** @description Seconds; never with an unlabelled 503. */
+                    "Retry-After"?: number;
+                    "x-error-code"?: "CASE_ARCHIVE_IN_PROGRESS" | "REVOCATION_STATE_UNKNOWN" | "DATABASE_UNAVAILABLE";
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -10540,13 +10667,13 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Conflict; this request did not change the driver. A resolved or closed case is NOT refused: its driver can still be changed. Told apart by `x-error-code`: `CASE_VERSION_CONFLICT` (with `conflict_reason: concurrent_update`: the case changed meanwhile; reload and retry); `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through). */
+            /** @description Conflict; this request did not change the driver. A resolved or closed case is NOT refused: its driver can still be changed. Told apart by `x-error-code`: `CASE_VERSION_CONFLICT` (with `conflict_reason: concurrent_update`: the case changed meanwhile; reload and retry); `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `CASE_ARCHIVED` (the case is archived, so a write, or a read of its content, was refused: do not retry; `GET /cases/{case_id}` still answers, with `archive` set); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through). */
             409: {
                 headers: {
                     /** @description Seconds, only on a conflict that says to wait. */
                     "Retry-After"?: number;
                     /** @description Which conflict. */
-                    "x-error-code"?: "CASE_VERSION_CONFLICT" | "CASE_DELETE_IN_PROGRESS" | "DUPLICATE_REQUEST";
+                    "x-error-code"?: "CASE_VERSION_CONFLICT" | "CASE_DELETE_IN_PROGRESS" | "CASE_ARCHIVED" | "DUPLICATE_REQUEST";
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -10638,6 +10765,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description `x-error-code: CASE_ARCHIVED`: the case is archived, so a write, or a read of its content, was refused: do not retry; `GET /cases/{case_id}` still answers, with `archive` set. */
+            409: {
+                headers: {
+                    /** @description Which conflict. */
+                    "x-error-code"?: "CASE_ARCHIVED";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -10677,6 +10813,15 @@ export interface operations {
                 headers: {
                     /** @description Present when the CASE is what was not found. */
                     "x-error-code"?: "CASE_NOT_FOUND";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `x-error-code: CASE_ARCHIVED`: the case is archived, so a write, or a read of its content, was refused: do not retry; `GET /cases/{case_id}` still answers, with `archive` set. */
+            409: {
+                headers: {
+                    /** @description Which conflict. */
+                    "x-error-code"?: "CASE_ARCHIVED";
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -10740,13 +10885,13 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Without an `x-error-code`: the evidence has no stored file to read again (`conflict_reason: no_backing_file`); nothing was written. Told apart by `x-error-code`: `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through). */
+            /** @description Without an `x-error-code`: the evidence has no stored file to read again (`conflict_reason: no_backing_file`); nothing was written. Told apart by `x-error-code`: `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `CASE_ARCHIVED` (the case is archived, so a write, or a read of its content, was refused: do not retry; `GET /cases/{case_id}` still answers, with `archive` set); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through). */
             409: {
                 headers: {
                     /** @description Seconds, only on a conflict that says to wait. */
                     "Retry-After"?: number;
                     /** @description Which conflict. */
-                    "x-error-code"?: "CASE_DELETE_IN_PROGRESS" | "DUPLICATE_REQUEST";
+                    "x-error-code"?: "CASE_DELETE_IN_PROGRESS" | "CASE_ARCHIVED" | "DUPLICATE_REQUEST";
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -10798,6 +10943,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description `x-error-code: CASE_ARCHIVED`: the case is archived, so a write, or a read of its content, was refused: do not retry; `GET /cases/{case_id}` still answers, with `archive` set. */
+            409: {
+                headers: {
+                    /** @description Which conflict. */
+                    "x-error-code"?: "CASE_ARCHIVED";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -10814,6 +10968,55 @@ export interface operations {
                     "Retry-After"?: number;
                     /** @description Which dependency was unavailable. */
                     "x-error-code"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_case_record_api_v1_cases__case_id__record_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseRecord"];
+                };
+            };
+            /** @description `CASE_NOT_FOUND`: the case does not exist, was deleted, or the caller cannot read it; the three are not told apart; `CASE_RECORD_NOT_FOUND`: the caller can read the case, and it is not archived. */
+            404: {
+                headers: {
+                    "x-error-code"?: "CASE_NOT_FOUND" | "CASE_RECORD_NOT_FOUND";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description `CASE_RECORD_UNAVAILABLE`: the record is missing or damaged, or its storage failed, which says nothing about what the case held; `DATABASE_UNAVAILABLE`: the database could not be reached or did not answer in time; `REVOCATION_STATE_UNKNOWN`: the authentication every route requires could not read the token revocation store. A 503 with no `x-error-code` is an unlabelled one: a service the route depends on is not available. */
+            503: {
+                headers: {
+                    /** @description Seconds; never with an unlabelled 503. */
+                    "Retry-After"?: number;
+                    "x-error-code"?: "CASE_RECORD_UNAVAILABLE" | "DATABASE_UNAVAILABLE" | "REVOCATION_STATE_UNKNOWN";
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -10845,6 +11048,15 @@ export interface operations {
                 headers: {
                     /** @description Present when the CASE is what was not found. */
                     "x-error-code"?: "CASE_NOT_FOUND";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `x-error-code: CASE_ARCHIVED`: the case is archived, so a write, or a read of its content, was refused: do not retry; `GET /cases/{case_id}` still answers, with `archive` set. */
+            409: {
+                headers: {
+                    /** @description Which conflict. */
+                    "x-error-code"?: "CASE_ARCHIVED";
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -10888,6 +11100,15 @@ export interface operations {
                 headers: {
                     /** @description Present when the CASE is what was not found. */
                     "x-error-code"?: "CASE_NOT_FOUND";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `x-error-code: CASE_ARCHIVED`: the case is archived, so a write, or a read of its content, was refused: do not retry; `GET /cases/{case_id}` still answers, with `archive` set. */
+            409: {
+                headers: {
+                    /** @description Which conflict. */
+                    "x-error-code"?: "CASE_ARCHIVED";
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -10945,13 +11166,13 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Told apart by `x-error-code`: `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through); `IDEMPOTENCY_KEY_REUSE` (the `Idempotency-Key` was used for a different request body: use a new key); `IDEMPOTENCY_REQUEST_IN_PROGRESS` (a request with this key is still being processed: wait, then reload, or retry with the same key, which waits again for the first request's answer; it may already have gone through). */
+            /** @description Told apart by `x-error-code`: `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `CASE_ARCHIVED` (the case is archived, so a write, or a read of its content, was refused: do not retry; `GET /cases/{case_id}` still answers, with `archive` set); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through); `IDEMPOTENCY_KEY_REUSE` (the `Idempotency-Key` was used for a different request body: use a new key); `IDEMPOTENCY_REQUEST_IN_PROGRESS` (a request with this key is still being processed: wait, then reload, or retry with the same key, which waits again for the first request's answer; it may already have gone through). */
             409: {
                 headers: {
                     /** @description Seconds, only on a conflict that says to wait. */
                     "Retry-After"?: number;
                     /** @description Which conflict. */
-                    "x-error-code"?: "CASE_DELETE_IN_PROGRESS" | "DUPLICATE_REQUEST" | "IDEMPOTENCY_KEY_REUSE" | "IDEMPOTENCY_REQUEST_IN_PROGRESS";
+                    "x-error-code"?: "CASE_DELETE_IN_PROGRESS" | "CASE_ARCHIVED" | "DUPLICATE_REQUEST" | "IDEMPOTENCY_KEY_REUSE" | "IDEMPOTENCY_REQUEST_IN_PROGRESS";
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -10964,6 +11185,16 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description Told apart by `x-error-code`: `CASE_ARCHIVE_IN_PROGRESS` (the case is being archived: nothing ran and nothing was saved; send the same request again after `Retry-After` seconds); `REVOCATION_STATE_UNKNOWN` (the authentication every route requires could not read the token revocation store: nothing ran; retry after `Retry-After` seconds). A 503 with no `x-error-code` is an unlabelled one: a service the route depends on is not available. */
+            503: {
+                headers: {
+                    /** @description Seconds; never with an unlabelled 503. */
+                    "Retry-After"?: number;
+                    "x-error-code"?: "CASE_ARCHIVE_IN_PROGRESS" | "REVOCATION_STATE_UNKNOWN";
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -10995,6 +11226,15 @@ export interface operations {
                 headers: {
                     /** @description Present when the CASE is what was not found. */
                     "x-error-code"?: "CASE_NOT_FOUND";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `x-error-code: CASE_ARCHIVED`: the case is archived, so a write, or a read of its content, was refused: do not retry; `GET /cases/{case_id}` still answers, with `archive` set. */
+            409: {
+                headers: {
+                    /** @description Which conflict. */
+                    "x-error-code"?: "CASE_ARCHIVED";
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -11044,13 +11284,13 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Told apart by `x-error-code`: `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through); `IDEMPOTENCY_KEY_REUSE` (the `Idempotency-Key` was used for a different request body: use a new key); `IDEMPOTENCY_REQUEST_IN_PROGRESS` (a request with this key is still being processed: wait, then reload, or retry with the same key, which waits again for the first request's answer; it may already have gone through). */
+            /** @description Told apart by `x-error-code`: `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `CASE_ARCHIVED` (the case is archived, so a write, or a read of its content, was refused: do not retry; `GET /cases/{case_id}` still answers, with `archive` set); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through); `IDEMPOTENCY_KEY_REUSE` (the `Idempotency-Key` was used for a different request body: use a new key); `IDEMPOTENCY_REQUEST_IN_PROGRESS` (a request with this key is still being processed: wait, then reload, or retry with the same key, which waits again for the first request's answer; it may already have gone through). */
             409: {
                 headers: {
                     /** @description Seconds, only on a conflict that says to wait. */
                     "Retry-After"?: number;
                     /** @description Which conflict. */
-                    "x-error-code"?: "CASE_DELETE_IN_PROGRESS" | "DUPLICATE_REQUEST" | "IDEMPOTENCY_KEY_REUSE" | "IDEMPOTENCY_REQUEST_IN_PROGRESS";
+                    "x-error-code"?: "CASE_DELETE_IN_PROGRESS" | "CASE_ARCHIVED" | "DUPLICATE_REQUEST" | "IDEMPOTENCY_KEY_REUSE" | "IDEMPOTENCY_REQUEST_IN_PROGRESS";
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -11165,13 +11405,13 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Conflict; this request wrote no title. Told apart by `x-error-code`: `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through); `IDEMPOTENCY_KEY_REUSE` (the `Idempotency-Key` was used for a different request body: use a new key); `IDEMPOTENCY_REQUEST_IN_PROGRESS` (a request with this key is still being processed: wait, then reload, or retry with the same key, which waits again for the first request's answer; it may already have gone through). */
+            /** @description Conflict; this request wrote no title. Told apart by `x-error-code`: `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `CASE_ARCHIVED` (the case is archived, so a write, or a read of its content, was refused: do not retry; `GET /cases/{case_id}` still answers, with `archive` set); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through); `IDEMPOTENCY_KEY_REUSE` (the `Idempotency-Key` was used for a different request body: use a new key); `IDEMPOTENCY_REQUEST_IN_PROGRESS` (a request with this key is still being processed: wait, then reload, or retry with the same key, which waits again for the first request's answer; it may already have gone through). */
             409: {
                 headers: {
                     /** @description Seconds, only on a conflict that says to wait. */
                     "Retry-After"?: number;
                     /** @description Which conflict. */
-                    "x-error-code"?: "CASE_DELETE_IN_PROGRESS" | "DUPLICATE_REQUEST" | "IDEMPOTENCY_KEY_REUSE" | "IDEMPOTENCY_REQUEST_IN_PROGRESS";
+                    "x-error-code"?: "CASE_DELETE_IN_PROGRESS" | "CASE_ARCHIVED" | "DUPLICATE_REQUEST" | "IDEMPOTENCY_KEY_REUSE" | "IDEMPOTENCY_REQUEST_IN_PROGRESS";
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -11184,6 +11424,16 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description Told apart by `x-error-code`: `CASE_ARCHIVE_IN_PROGRESS` (the case is being archived: nothing ran and nothing was saved; send the same request again after `Retry-After` seconds); `REVOCATION_STATE_UNKNOWN` (the authentication every route requires could not read the token revocation store: nothing ran; retry after `Retry-After` seconds). A 503 with no `x-error-code` is an unlabelled one: a service the route depends on is not available. */
+            503: {
+                headers: {
+                    /** @description Seconds; never with an unlabelled 503. */
+                    "Retry-After"?: number;
+                    "x-error-code"?: "CASE_ARCHIVE_IN_PROGRESS" | "REVOCATION_STATE_UNKNOWN";
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -11236,13 +11486,13 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Conflict. Told apart by `x-error-code`: `TURN_IN_PROGRESS` (a turn with this `Idempotency-Key` is still running: retry with the same key after `Retry-After` seconds, the longest the running turn can still hold its claim — an upper bound, not when it finishes; it may finish sooner); `IDEMPOTENCY_KEY_REUSE` (the key was used for a different turn); `IDEMPOTENCY_REPLAY_UNAVAILABLE` (the turn committed but its response can no longer be replayed: reload the case); `CASE_VERSION_CONFLICT` (another writer changed the case while this turn ran; nothing committed); `CASE_TERMINAL` (the case is resolved or closed and refuses new data, a status change or a file reclassification; a text-only question is still answered); `CASE_DELETE_IN_PROGRESS` (the case is being deleted; nothing of the turn committed: reload the case, and while it reads `deleting: true` show it read-only and read it again until it is gone (404) or `deleting` clears). */
+            /** @description Conflict. Told apart by `x-error-code`: `TURN_IN_PROGRESS` (a turn with this `Idempotency-Key` is still running: retry with the same key after `Retry-After` seconds, the longest the running turn can still hold its claim — an upper bound, not when it finishes; it may finish sooner); `IDEMPOTENCY_KEY_REUSE` (the key was used for a different turn); `IDEMPOTENCY_REPLAY_UNAVAILABLE` (the turn committed but its response can no longer be replayed: reload the case); `CASE_VERSION_CONFLICT` (another writer changed the case while this turn ran; nothing committed); `CASE_TERMINAL` (the case is resolved or closed and refuses new data, a status change or a file reclassification; a text-only question is still answered); `CASE_DELETE_IN_PROGRESS` (the case is being deleted; nothing of the turn committed: reload the case, and while it reads `deleting: true` show it read-only and read it again until it is gone (404) or `deleting` clears); `CASE_ARCHIVED` (the case is archived: nothing ran, and a key used before is not replayed; do not retry). */
             409: {
                 headers: {
                     /** @description Seconds, on `TURN_IN_PROGRESS` only: the longest the running turn can still hold its claim (an upper bound, not when it finishes). */
                     "Retry-After"?: number;
                     /** @description Which conflict. */
-                    "x-error-code"?: "TURN_IN_PROGRESS" | "IDEMPOTENCY_KEY_REUSE" | "IDEMPOTENCY_REPLAY_UNAVAILABLE" | "CASE_VERSION_CONFLICT" | "CASE_TERMINAL" | "CASE_DELETE_IN_PROGRESS";
+                    "x-error-code"?: "TURN_IN_PROGRESS" | "IDEMPOTENCY_KEY_REUSE" | "IDEMPOTENCY_REPLAY_UNAVAILABLE" | "CASE_VERSION_CONFLICT" | "CASE_TERMINAL" | "CASE_DELETE_IN_PROGRESS" | "CASE_ARCHIVED";
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -11265,7 +11515,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Unavailable; nothing of the turn committed, and a retry after `Retry-After` seconds is safe. Told apart by `x-error-code`: `DATABASE_UNAVAILABLE` (the database could not be reached or did not answer while the turn was being prepared or before its commit); `TENANT_TURN_CAP_UNAVAILABLE` (the usage allowance could not be checked); `LLM_OVER_CAPACITY`, `LLM_PROVIDER_UNAVAILABLE` and `LLM_INVALID_RESPONSE` (the AI provider could not answer usably); `REVOCATION_STATE_UNKNOWN` (the authentication every route requires could not read the token revocation store). A 503 with neither header is an unlabelled one: a service the route depends on is not available. */
+            /** @description Unavailable; nothing of the turn committed, and a retry after `Retry-After` seconds is safe. Told apart by `x-error-code`: `DATABASE_UNAVAILABLE` (the database could not be reached or did not answer while the turn was being prepared or before its commit); `CASE_ARCHIVE_IN_PROGRESS` (the case is being archived: nothing ran and nothing was saved; send the same request again after `Retry-After` seconds); `TENANT_TURN_CAP_UNAVAILABLE` (the usage allowance could not be checked); `LLM_OVER_CAPACITY`, `LLM_PROVIDER_UNAVAILABLE` and `LLM_INVALID_RESPONSE` (the AI provider could not answer usably); `REVOCATION_STATE_UNKNOWN` (the authentication every route requires could not read the token revocation store). A 503 with neither header is an unlabelled one: a service the route depends on is not available. */
             503: {
                 headers: {
                     /** @description Seconds; sent with every labelled 503 above, never with an unlabelled one. */
@@ -11314,6 +11564,15 @@ export interface operations {
                 headers: {
                     /** @description Present when the CASE is what was not found. */
                     "x-error-code"?: "CASE_NOT_FOUND";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `x-error-code: CASE_ARCHIVED`: the case is archived, so a write, or a read of its content, was refused: do not retry; `GET /cases/{case_id}` still answers, with `archive` set. */
+            409: {
+                headers: {
+                    /** @description Which conflict. */
+                    "x-error-code"?: "CASE_ARCHIVED";
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -11367,6 +11626,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description `x-error-code: CASE_ARCHIVED`: the case is archived, so a write, or a read of its content, was refused: do not retry; `GET /cases/{case_id}` still answers, with `archive` set. */
+            409: {
+                headers: {
+                    /** @description Which conflict. */
+                    "x-error-code"?: "CASE_ARCHIVED";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -11406,6 +11674,15 @@ export interface operations {
                 headers: {
                     /** @description Present when the CASE is what was not found. */
                     "x-error-code"?: "CASE_NOT_FOUND";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `x-error-code: CASE_ARCHIVED`: the case is archived, so a write, or a read of its content, was refused: do not retry; `GET /cases/{case_id}` still answers, with `archive` set. */
+            409: {
+                headers: {
+                    /** @description Which conflict. */
+                    "x-error-code"?: "CASE_ARCHIVED";
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -12565,6 +12842,15 @@ export interface operations {
                     "application/json": components["schemas"]["ReportListResponse"];
                 };
             };
+            /** @description `x-error-code: CASE_ARCHIVED`: the case is archived, so a write, or a read of its content, was refused: do not retry; `GET /cases/{case_id}` still answers, with `archive` set. */
+            409: {
+                headers: {
+                    /** @description Which conflict. */
+                    "x-error-code"?: "CASE_ARCHIVED";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -12610,13 +12896,13 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Told apart by `x-error-code`: `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through); `IDEMPOTENCY_KEY_REUSE` (the `Idempotency-Key` was used for a different request body: use a new key); `IDEMPOTENCY_REQUEST_IN_PROGRESS` (a request with this key is still being processed: wait, then reload, or retry with the same key, which waits again for the first request's answer; it may already have gone through). */
+            /** @description Told apart by `x-error-code`: `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `CASE_ARCHIVED` (the case is archived, so a write, or a read of its content, was refused: do not retry; `GET /cases/{case_id}` still answers, with `archive` set); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through); `IDEMPOTENCY_KEY_REUSE` (the `Idempotency-Key` was used for a different request body: use a new key); `IDEMPOTENCY_REQUEST_IN_PROGRESS` (a request with this key is still being processed: wait, then reload, or retry with the same key, which waits again for the first request's answer; it may already have gone through). */
             409: {
                 headers: {
                     /** @description Seconds, only on a conflict that says to wait. */
                     "Retry-After"?: number;
                     /** @description Which conflict. */
-                    "x-error-code"?: "CASE_DELETE_IN_PROGRESS" | "DUPLICATE_REQUEST" | "IDEMPOTENCY_KEY_REUSE" | "IDEMPOTENCY_REQUEST_IN_PROGRESS";
+                    "x-error-code"?: "CASE_DELETE_IN_PROGRESS" | "CASE_ARCHIVED" | "DUPLICATE_REQUEST" | "IDEMPOTENCY_KEY_REUSE" | "IDEMPOTENCY_REQUEST_IN_PROGRESS";
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -12629,6 +12915,16 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description Told apart by `x-error-code`: `CASE_ARCHIVE_IN_PROGRESS` (the case is being archived: nothing ran and nothing was saved; send the same request again after `Retry-After` seconds); `REVOCATION_STATE_UNKNOWN` (the authentication every route requires could not read the token revocation store: nothing ran; retry after `Retry-After` seconds); `DATABASE_UNAVAILABLE`, with no `Retry-After` (the database could not be reached or did not answer in time: the request may have been saved, so reload before retrying). A 503 with no `x-error-code` is an unlabelled one: a service the route depends on is not available. */
+            503: {
+                headers: {
+                    /** @description Seconds; never with an unlabelled 503. */
+                    "Retry-After"?: number;
+                    "x-error-code"?: "CASE_ARCHIVE_IN_PROGRESS" | "REVOCATION_STATE_UNKNOWN" | "DATABASE_UNAVAILABLE";
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -12652,6 +12948,15 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ReportResponse"];
                 };
+            };
+            /** @description `x-error-code: CASE_ARCHIVED`: the case is archived, so a write, or a read of its content, was refused: do not retry; `GET /cases/{case_id}` still answers, with `archive` set. */
+            409: {
+                headers: {
+                    /** @description Which conflict. */
+                    "x-error-code"?: "CASE_ARCHIVED";
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -12698,13 +13003,13 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Told apart by `x-error-code`: `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through). */
+            /** @description Told apart by `x-error-code`: `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `CASE_ARCHIVED` (the case is archived, so a write, or a read of its content, was refused: do not retry; `GET /cases/{case_id}` still answers, with `archive` set); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through). */
             409: {
                 headers: {
                     /** @description Seconds, only on a conflict that says to wait. */
                     "Retry-After"?: number;
                     /** @description Which conflict. */
-                    "x-error-code"?: "CASE_DELETE_IN_PROGRESS" | "DUPLICATE_REQUEST";
+                    "x-error-code"?: "CASE_DELETE_IN_PROGRESS" | "CASE_ARCHIVED" | "DUPLICATE_REQUEST";
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -12717,6 +13022,16 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description Told apart by `x-error-code`: `CASE_ARCHIVE_IN_PROGRESS` (the case is being archived: nothing ran and nothing was saved; send the same request again after `Retry-After` seconds); `REVOCATION_STATE_UNKNOWN` (the authentication every route requires could not read the token revocation store: nothing ran; retry after `Retry-After` seconds). A 503 with no `x-error-code` is an unlabelled one: a service the route depends on is not available. */
+            503: {
+                headers: {
+                    /** @description Seconds; never with an unlabelled 503. */
+                    "Retry-After"?: number;
+                    "x-error-code"?: "CASE_ARCHIVE_IN_PROGRESS" | "REVOCATION_STATE_UNKNOWN";
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -12748,13 +13063,13 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Told apart by `x-error-code`: `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through). */
+            /** @description Told apart by `x-error-code`: `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `CASE_ARCHIVED` (the case is archived, so a write, or a read of its content, was refused: do not retry; `GET /cases/{case_id}` still answers, with `archive` set); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through). */
             409: {
                 headers: {
                     /** @description Seconds, only on a conflict that says to wait. */
                     "Retry-After"?: number;
                     /** @description Which conflict. */
-                    "x-error-code"?: "CASE_DELETE_IN_PROGRESS" | "DUPLICATE_REQUEST";
+                    "x-error-code"?: "CASE_DELETE_IN_PROGRESS" | "CASE_ARCHIVED" | "DUPLICATE_REQUEST";
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -12767,6 +13082,16 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description Told apart by `x-error-code`: `CASE_ARCHIVE_IN_PROGRESS` (the case is being archived: nothing ran and nothing was saved; send the same request again after `Retry-After` seconds); `REVOCATION_STATE_UNKNOWN` (the authentication every route requires could not read the token revocation store: nothing ran; retry after `Retry-After` seconds). A 503 with no `x-error-code` is an unlabelled one: a service the route depends on is not available. */
+            503: {
+                headers: {
+                    /** @description Seconds; never with an unlabelled 503. */
+                    "Retry-After"?: number;
+                    "x-error-code"?: "CASE_ARCHIVE_IN_PROGRESS" | "REVOCATION_STATE_UNKNOWN";
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -12804,13 +13129,13 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Told apart by `x-error-code`: `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through); `IDEMPOTENCY_KEY_REUSE` (the `Idempotency-Key` was used for a different request body: use a new key); `IDEMPOTENCY_REQUEST_IN_PROGRESS` (a request with this key is still being processed: wait, then reload, or retry with the same key, which waits again for the first request's answer; it may already have gone through). */
+            /** @description Told apart by `x-error-code`: `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `CASE_ARCHIVED` (the case is archived, so a write, or a read of its content, was refused: do not retry; `GET /cases/{case_id}` still answers, with `archive` set); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through); `IDEMPOTENCY_KEY_REUSE` (the `Idempotency-Key` was used for a different request body: use a new key); `IDEMPOTENCY_REQUEST_IN_PROGRESS` (a request with this key is still being processed: wait, then reload, or retry with the same key, which waits again for the first request's answer; it may already have gone through). */
             409: {
                 headers: {
                     /** @description Seconds, only on a conflict that says to wait. */
                     "Retry-After"?: number;
                     /** @description Which conflict. */
-                    "x-error-code"?: "CASE_DELETE_IN_PROGRESS" | "DUPLICATE_REQUEST" | "IDEMPOTENCY_KEY_REUSE" | "IDEMPOTENCY_REQUEST_IN_PROGRESS";
+                    "x-error-code"?: "CASE_DELETE_IN_PROGRESS" | "CASE_ARCHIVED" | "DUPLICATE_REQUEST" | "IDEMPOTENCY_KEY_REUSE" | "IDEMPOTENCY_REQUEST_IN_PROGRESS";
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -12823,6 +13148,16 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description Told apart by `x-error-code`: `CASE_ARCHIVE_IN_PROGRESS` (the case is being archived: nothing ran and nothing was saved; send the same request again after `Retry-After` seconds); `REVOCATION_STATE_UNKNOWN` (the authentication every route requires could not read the token revocation store: nothing ran; retry after `Retry-After` seconds). A 503 with no `x-error-code` is an unlabelled one: a service the route depends on is not available. */
+            503: {
+                headers: {
+                    /** @description Seconds; never with an unlabelled 503. */
+                    "Retry-After"?: number;
+                    "x-error-code"?: "CASE_ARCHIVE_IN_PROGRESS" | "REVOCATION_STATE_UNKNOWN";
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -12846,6 +13181,15 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ReportVersionListResponse"];
                 };
+            };
+            /** @description `x-error-code: CASE_ARCHIVED`: the case is archived, so a write, or a read of its content, was refused: do not retry; `GET /cases/{case_id}` still answers, with `archive` set. */
+            409: {
+                headers: {
+                    /** @description Which conflict. */
+                    "x-error-code"?: "CASE_ARCHIVED";
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
