@@ -294,11 +294,9 @@ export function ConversationsList({
         return;
       }
 
-      // Archived: the read-back takes it out of the list, and shows the open
-      // one as archived. Being archived: nothing was written.
       if (refusal instanceof CaseArchivedError || refusal instanceof CaseArchiveInProgressError) {
         const archived = refusal instanceof CaseArchivedError;
-        if (archived && epoch === getEpoch()) void useAppStore.getState().refreshActiveCase(resolvedCaseId);
+        if (archived && epoch === getEpoch()) void useAppStore.getState().caseRefusedAsArchived(resolvedCaseId);
         setTitleGenStatus({ message: archived ? CASE_ARCHIVED_TEXT : CASE_ARCHIVE_IN_PROGRESS_TEXT, type: 'info' });
         return;
       }

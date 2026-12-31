@@ -42,10 +42,7 @@ export interface ContentAreaProps {
   readOnly?: boolean;
   /** Why it is read-only, shown where the composer would be. */
   readOnlyNotice?: string;
-  /** Opens the record of an archived case; absent when the notice is another. */
   onOpenRecord?: () => void;
-  /** Who is looking: the date a case will be archived tells its driver more. */
-  viewerId?: string;
   /** `source` is required: the transcript sends `chosen`, the composer `typed` (faultmaven#2717). */
   onQuerySubmit: (query: string, intent: TurnIntent | undefined, source: QuerySource) => Promise<QuerySubmitResult>;
   onTurnSubmit: (payload: TurnPayload) => Promise<TurnSubmitResult>;
@@ -75,7 +72,6 @@ const ContentAreaComponent = ({
   readOnly,
   readOnlyNotice,
   onOpenRecord,
-  viewerId,
   onQuerySubmit,
   onTurnSubmit,
   onDocumentView,
@@ -146,7 +142,6 @@ const ContentAreaComponent = ({
             readOnly={readOnly}
             readOnlyNotice={readOnlyNotice}
             onOpenRecord={onOpenRecord}
-            viewerId={viewerId}
             onQuerySubmit={onQuerySubmit}
             onTurnSubmit={onTurnSubmit}
             failedOperations={failedOperations}

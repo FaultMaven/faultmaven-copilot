@@ -817,10 +817,8 @@ export class CaseDeleteInProgressError extends UserFacingError {
 }
 
 /**
- * 409 `x-error-code: CASE_ARCHIVED` (contract 19.13.0), on any route that
- * writes a case or reads its content: the case is archived and read-only.
- * As `CaseTerminalError`, no retry and no Retry; the caller reads the case
- * back, and the panel then shows the archived notice where the composer was.
+ * 409 `x-error-code: CASE_ARCHIVED` (contract 19.13.0), on any route that writes a
+ * case or reads its content. No retry; the caller calls `caseRefusedAsArchived`.
  */
 export class CaseArchivedError extends UserFacingError {
   readonly name: string = 'CaseArchivedError';
@@ -840,14 +838,12 @@ export class CaseArchivedError extends UserFacingError {
 /**
  * 503 `x-error-code: CASE_ARCHIVE_IN_PROGRESS` (contract 19.13.0): the case is
  * being archived and nothing ran. Never sent again by itself; the Retry of a
- * turn sends the same key. `message` is what the user reads, the failed-turn
- * banner included: a title, which sends no message, passes
- * `CASE_ARCHIVE_IN_PROGRESS_TEXT`.
+ * turn sends the same key. `message` is what the user reads: a title, which
+ * sends no message, passes `CASE_ARCHIVE_IN_PROGRESS_TEXT`.
  */
 export class CaseArchiveInProgressError extends UserFacingError {
   readonly name: string = 'CaseArchiveInProgressError';
-  static readonly TURN_MESSAGE =
-    'This case is being archived. Your message was not sent. Try again in a minute.';
+  static readonly TURN_MESSAGE = 'This case is being archived. Your message was not sent. Try again in a minute.';
   readonly userTitle = 'Case Is Being Archived';
   readonly userMessage: string = this.message;
   readonly userAction = 'Nothing was saved.';
@@ -856,6 +852,23 @@ export class CaseArchiveInProgressError extends UserFacingError {
 
   getDisplayOptions(): ErrorDisplayOptions {
     return { displayType: 'toast', duration: 8000, dismissible: true, icon: 'warning' };
+  }
+}
+
+/**
+ * A rename was not saved; `message` says why (`titleChangeDeps`). A toast whatever
+ * the cause: a refused credential does not open the sign-in dialog from here.
+ */
+export class TitleNotChangedError extends UserFacingError {
+  readonly name: string = 'TitleNotChangedError';
+  readonly userTitle = 'Failed to update title';
+  readonly userMessage: string = this.message;
+  readonly userAction = 'The old title is kept.';
+  readonly category: ErrorCategory = 'server';
+  readonly recovery: RecoveryStrategy = 'none';
+
+  getDisplayOptions(): ErrorDisplayOptions {
+    return { displayType: 'toast', duration: 10000, dismissible: true, icon: 'error' };
   }
 }
 

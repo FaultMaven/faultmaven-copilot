@@ -80,7 +80,7 @@ describe('a null auth state purges the panel', () => {
     useAppStore.setState({
       initializingCapabilities: false,
       capabilitiesError: null,
-      currentUser: { id: 'user-a', username: 'alice', roles: ['user'] },
+      currentUser: stub.host.session.user,
       conversations: SEEDED.conversations,
       conversationTitles: SEEDED.conversationTitles,
       pinnedCases: new Set(['case-1']),
@@ -306,7 +306,7 @@ describe('a sign-out purge outlives the store installation', () => {
     useAppStore.setState({
       initializingCapabilities: false,
       capabilitiesError: null,
-      currentUser: { id: 'user-a', username: 'alice', roles: ['user'] },
+      currentUser: stub.host.session.user,
       conversations: SEEDED.conversations,
       conversationTitles: SEEDED.conversationTitles,
       pinnedCases: new Set(['case-1']),

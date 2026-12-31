@@ -26,6 +26,8 @@ import { createLogger } from "../../../lib/utils/logger";
 import { ErrorClassifier } from "../../../lib/errors/classifier";
 import { CaseArchivedError } from "../../../lib/errors/types";
 import { useAppStore } from "../../../lib/state/store";
+import { CASE_TITLE_PENDING, openCaseArchived } from "../../../lib/state/slices/cases-slice";
+import { CASE_ARCHIVED_TEXT } from "../../../lib/cases/archive";
 import { displayedTurn, investigationTurnFor } from "../../../lib/state/turn-label";
 import type { CaseUIResponse, UserCase } from "../../../types/case";
 
@@ -65,7 +67,6 @@ interface ChatWindowProps {
   setActiveCase?: (updater: (prev: UserCase | null) => UserCase | null) => void;  // Status sync with backend
   /** The viewer may read this case, not write it: nothing here submits a turn. */
   readOnly?: boolean;
-  viewerId?: string;
 }
 
 // PERFORMANCE OPTIMIZATION: Memoized component to prevent unnecessary re-renders
@@ -81,8 +82,7 @@ const ChatWindowComponent = function ChatWindow({
   dataBoxBusy = false,
   onDocumentView,
   setActiveCase,
-  readOnly = false,
-  viewerId
+  readOnly = false
 }: ChatWindowProps) {
   // Evidence panel state removed — case header handles evidence display.
 
@@ -91,10 +91,10 @@ const ChatWindowComponent = function ChatWindow({
   // via global QueryClient defaults); concurrent fetches are deduplicated and
   // in-flight requests are aborted when the queryKey changes.
   const queryClient = useQueryClient();
-  // An archived case's content is in its record: nothing here asks for it or
-  // shows what was cached of it. The first open asks before the case row says
-  // so; that refusal is not asked again, and is no error to show.
-  const archived = Boolean(activeCase?.archive);
+  // Its content is in its record: nothing here asks for it or shows what was
+  // cached. A first open asks before the row says so; that refusal is no error.
+  const refusedArchived = useAppStore(openCaseArchived);
+  const archived = Boolean(activeCase?.archive) || refusedArchived;
   const caseUIQuery = useQuery<CaseUIResponse>({
     queryKey: ['caseUI', activeCase?.case_id, sessionId],
     queryFn: ({ signal }) =>
@@ -102,13 +102,19 @@ const ChatWindowComponent = function ChatWindow({
     enabled: Boolean(activeCase?.case_id && sessionId) && !archived,
     retry: (failures, error) => failures < 1 && !isArchivedRefusal(error),
   });
-  const refusedAsArchived = isArchivedRefusal(caseUIQuery.error);
-  // Archived while it was open: the refusal is the first word of it. A row not
-  // read yet (no enterprise) is being read already.
-  const openId = activeCase?.enterprise_id && !archived ? activeCase.case_id : null;
+  const { error: caseUIError, isSuccess: caseUIRead } = caseUIQuery;
+  const refusedAsArchived = isArchivedRefusal(caseUIError);
+  // A refusal has the row read once; read live, `enabled` asks for the content again.
+  // Refused again with no answer in between, it stands: no loop of two answers that disagree.
+  const openId = activeCase?.case_id;
+  const refusedCase = useRef<string | null>(null);
   useEffect(() => {
-    if (refusedAsArchived && openId) void useAppStore.getState().refreshActiveCase(openId);
-  }, [refusedAsArchived, openId]);
+    if (caseUIRead) refusedCase.current = null;
+    if (caseUIRead || !openId || !isArchivedRefusal(caseUIError)) return;
+    const read = refusedCase.current !== openId;
+    refusedCase.current = openId;
+    void useAppStore.getState().caseRefusedAsArchived(openId, { read });
+  }, [caseUIError, caseUIRead, openId]);
   const fullCaseData = caseUIQuery.data ?? null;
   // isLoading (= isPending && isFetching) is true only on the initial fetch
   // with no cached data. Using isFetching here would briefly flash the header
@@ -318,7 +324,7 @@ const ChatWindowComponent = function ChatWindow({
   return (
     <div className={`flex flex-col h-full min-h-0 bg-fm-canvas ${className}`} role="main" aria-label="Chat Interface">
       {/* Case Header — dark themed */}
-      {activeCase && archived && (
+      {activeCase && archived && activeCase.title !== CASE_TITLE_PENDING && (
         <h2 className="flex-shrink-0 px-4 py-3 border-b border-fm-border-strong text-sm font-semibold text-fm-text-primary">
           {activeCase.title}
         </h2>
@@ -341,7 +347,6 @@ const ChatWindowComponent = function ChatWindow({
         <ResolutionActionsCard
           activeCase={activeCase}
           caseData={fullCaseData}
-          viewerId={viewerId}
         />
       )}
 
@@ -477,7 +482,8 @@ const ChatWindowComponent = function ChatWindow({
                     )}
 
                     <InlineSourcesRenderer
-                      content={item.response || ''}
+                      // A failure's own words say to try again; there is nothing to try now.
+                      content={archived && item.failed ? `Not answered. ${CASE_ARCHIVED_TEXT}` : item.response || ''}
                       sources={item.sources}
                       onDocumentView={onDocumentView}
                       className="break-words text-body"

@@ -15,6 +15,7 @@ import { setHostStore } from '@faultmaven/copilot-ui/lib/host-store';
 import { queryClient } from '@faultmaven/copilot-ui/lib/api/query-client';
 import { caseCacheManager } from '@faultmaven/copilot-ui/lib/cache/case-cache';
 import { pendingOpsManager } from '@faultmaven/copilot-ui/lib/optimistic';
+import { unsentOf } from '@faultmaven/copilot-ui/shared/ui/components/UnsentList';
 import { createStubHost } from '../../support/host';
 
 vi.mock('@faultmaven/copilot-ui/lib/utils/logger', () => ({
@@ -47,6 +48,8 @@ let refusal: ReturnType<typeof wire> | null;
 /** Holds the answer to the case row back until it resolves. */
 let rowHeld: Promise<void> | null;
 let caches: ReturnType<typeof createStubHost>;
+/** What one request meets instead of the server's own answer, by `METHOD path`; `null` lets it through. */
+let answers: Record<string, () => ReturnType<typeof wire> | null>;
 
 const wire = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   ({ ok: status < 300, status, statusText: '', headers: new Headers(headers), json: async () => body });
@@ -61,6 +64,8 @@ const contentReads = () => requests(`${CASE_PATH}/messages`).length + requests(`
 const archiveIt = () => { row = { ...LIVE_ROW, archive: ARCHIVE }; };
 
 function serve(path: string, method: string) {
+  const instead = answers[`${method} ${path}`]?.();
+  if (instead) return instead;
   if (path === '/api/v1/cases' && method === 'GET') return wire(200, { cases: row.archive ? [] : [row] });
   if (path === CASE_PATH && method === 'GET') return wire(200, row);
   if (row.archive) return archivedRefusal();
@@ -83,6 +88,7 @@ beforeEach(async () => {
   row = { ...LIVE_ROW };
   refusal = null;
   rowHeld = null;
+  answers = {};
   caches = createStubHost();
   setHostStore(caches.store);
   setApiTransport({ baseUrl: async () => 'http://localhost:8090', accessToken: async () => 'test-token', sessionId: async () => null,
@@ -100,7 +106,7 @@ beforeEach(async () => {
   useAppStore.setState({
     initializingCapabilities: false, capabilitiesError: null, sidebarCollapsed: false, sessionId: 's1',
     activeCaseId: null, activeCase: null, hasUnsavedNewChat: false, conversations: {}, conversationTitles: {}, titleSources: {},
-    pendingOperations: {}, deletingCaseIds: {}, writeDeniedCaseIds: {}, goneCaseNotice: null,
+    pendingOperations: {}, deletingCaseIds: {}, archivedCaseIds: {}, writeDeniedCaseIds: {}, goneCaseNotice: null,
   } as never);
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -117,9 +123,21 @@ async function mount(options: { initialCase?: InitialCase; readOnly?: boolean; s
       conversations: { [CASE]: [{ id: 'm1', question: 'why is the disk full?', timestamp: '2026-09-01T08:00:00Z', turn_number: 1 }] },
     });
   }
-  render(<CopilotPanel host={caches.host} initialCase={options.initialCase} readOnly={options.readOnly} onCaseChanged={onCaseChanged} />);
+  const view = render(<CopilotPanel host={caches.host} initialCase={options.initialCase} readOnly={options.readOnly} onCaseChanged={onCaseChanged} />);
   await settle();
   await settle();
+  return view;
+}
+/** The text of every node put on the page from here on, one gone again in the next commit included. */
+function watchShown(): () => string {
+  const shown: string[] = [];
+  const seen = new MutationObserver((records) => records.forEach((r) => r.addedNodes.forEach((n) => shown.push(n.textContent ?? ''))));
+  seen.observe(document.body, { childList: true, subtree: true });
+  return () => {
+    seen.disconnect();
+    expect(shown.length).toBeGreaterThan(0);
+    return shown.join();
+  };
 }
 const openIt = () => mount({ initialCase: { kind: 'existing', caseId: CASE } });
 async function ask(text: string) {
@@ -174,7 +192,9 @@ describe('a case opened and read as archived', () => {
     let answer = () => {};
     rowHeld = new Promise((resolve) => { answer = resolve; });
     archiveIt();
+    const shown = watchShown();
     await openIt();
+    expect(shown()).not.toMatch(/error loading case|no case data/i);
     expect(contentReads()).toBe(2);
     expect(screen.queryByText(/error loading case|no case data|welcome to faultmaven/i)).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
@@ -257,7 +277,8 @@ describe('a case archived while it is open', () => {
     expect(await screen.findByText(NOTICE)).toBeInTheDocument();
     expect(screen.getByText(/Your message and the pasted text were not added to the case\.$/)).toBeInTheDocument();
     expect(screen.queryByText(/still in the message box/)).toBeNull();
-    expect(screen.getByLabelText(/Not sent/)).toHaveValue('read this\n\nERROR disk full');
+    expect(notSent().getByLabelText('Pasted text')).toHaveValue('ERROR disk full');
+    expect(screen.getAllByText('read this')).toHaveLength(1); // under it, the reason
     // Found closed as well as archived: still not told.
     expect(onCaseChanged).not.toHaveBeenCalled();
   });
@@ -271,7 +292,7 @@ describe('a case archived while it is open', () => {
     expect(await screen.findByText(NOTICE)).toBeInTheDocument();
     expect(screen.getByText('This case was archived and is read-only.')).toBeInTheDocument();
     expect(screen.queryByText('Audit log')).toBeNull();
-    expect(screen.getByLabelText(/Not sent/)).toHaveValue('half a question');
+    expect(notSent().getByLabelText('Message')).toHaveValue('half a question');
     expect(screen.getByText('The log volume grew.')).toBeInTheDocument();
   });
 
@@ -291,6 +312,249 @@ describe('a case archived while it is open', () => {
     expect(await screen.findByText(NOTICE)).toBeInTheDocument();
     expect(requests(`${CASE_PATH}/ui`)).toHaveLength(2);
     expect(screen.queryByText(/error loading case/i)).toBeNull();
+  });
+});
+
+/** The list of what no turn carried. */
+const notSent = () => within(screen.getByRole('region', { name: 'Not sent' }));
+/** Nothing on the screen says to try again. */
+const noRetry = () => expect(document.body.textContent).not.toMatch(/again|retry/i);
+const serverDown = () => wire(500, { detail: 'The title service is down.' });
+async function upload(paste: string, question: string) {
+  fireEvent.click(screen.getByRole('button', { name: 'Paste data' }));
+  fireEvent.change(screen.getByRole('textbox', { name: /paste/i }), { target: { value: paste } });
+  await ask(question);
+}
+const reopen = async () => {
+  act(() => useAppStore.getState().handleCaseSelect(CASE));
+  await settle();
+};
+const refuseContent = async () => {
+  await act(async () => { await queryClient.invalidateQueries({ queryKey: ['caseUI', CASE] }); });
+  await settle();
+};
+
+describe('what no turn carried, once the case is archived', () => {
+  beforeEach(() => { row = { ...LIVE_ROW, state: 'investigating', closure_reason: null, closed_at: null }; });
+
+  it('an upload refused with 503 whose Retry finds the case archived: its paste is there', async () => {
+    await openIt();
+    refusal = inProgress();
+    await upload('ERROR disk full', 'read this');
+    archiveIt();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retry' })); });
+    await settle();
+
+    expect(screen.getByText(NOTICE)).toBeInTheDocument();
+    expect(notSent().getByLabelText('Pasted text')).toHaveValue('ERROR disk full');
+    expect(screen.getAllByText('read this')).toHaveLength(1);
+    noRetry();
+  });
+
+  it.each([
+    ['a rename', () => rename('Audit log')],
+    ['a read of its content', refuseContent],
+    ['opening it again', reopen],
+  ])('a failed upload, then %s finds the case archived: its paste is there, and stays', async (_way, find) => {
+    await openIt();
+    answers[`POST ${CASE_PATH}/turns`] = serverDown;
+    await upload('ERROR disk full', 'read this');
+    expect(screen.getAllByText(/again/).length).toBeGreaterThan(0);
+    archiveIt();
+    await find();
+
+    expect(await screen.findByText(NOTICE)).toBeInTheDocument();
+    expect(notSent().getByLabelText('Pasted text')).toHaveValue('ERROR disk full');
+    expect(screen.getByText('Not answered. This case was archived and is read-only.')).toBeInTheDocument();
+    noRetry();
+
+    // Old failed turns are dropped after ten minutes; not what is only here.
+    pendingOpsManager.cleanup(-1);
+    await reopen();
+    expect(notSent().getByLabelText('Pasted text')).toHaveValue('ERROR disk full');
+  });
+
+  it('a file still in the message box: its name', async () => {
+    await openIt();
+    const file = new File(['x'], 'disk.log', { type: 'text/plain' });
+    fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [file] } });
+    archiveIt();
+    await refuseContent();
+    expect(notSent().getByText('File disk.log')).toBeInTheDocument();
+    expect(notSent().queryByRole('textbox')).toBeNull();
+  });
+
+  it('pasted text still in the message box: the text', async () => {
+    await openIt();
+    fireEvent.click(screen.getByRole('button', { name: 'Paste data' }));
+    fireEvent.change(screen.getByRole('textbox', { name: /paste/i }), { target: { value: 'ERROR disk full' } });
+    archiveIt();
+    await refuseContent();
+    expect(notSent().getByLabelText('Pasted text')).toHaveValue('ERROR disk full');
+  });
+
+  it('a captured page still in the message box: its address, and its text', async () => {
+    await openIt();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Analyze current page' })); });
+    archiveIt();
+    await refuseContent();
+    expect(notSent().getByLabelText('Page https://grafana.example/d/1')).toHaveValue('captured page text');
+  });
+
+  it('an upload on its way is not said to be unsent before its answer', async () => {
+    await openIt();
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => { answer = resolve; });
+    const wired = fetchWithTimeout.getMockImplementation()!;
+    fetchWithTimeout.mockImplementation(async (url: string, init: RequestInit = {}) => {
+      if (init.method === 'POST' && url.endsWith('/turns')) await held;
+      return wired(url, init);
+    });
+    await upload('ERROR disk full', 'read this');
+    archiveIt();
+    await refuseContent();
+    expect(screen.getByText(NOTICE)).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Not sent' })).toBeNull();
+
+    await act(async () => { answer(); });
+    await settle();
+    expect(notSent().getAllByRole('textbox')).toHaveLength(1);
+  });
+
+  it('a refused question is listed once its bubble is gone (the panel mounted again)', async () => {
+    const { unmount } = await openIt();
+    archiveIt();
+    await ask('is it the audit log?');
+    expect(screen.getAllByText('is it the audit log?')).toHaveLength(1);
+    expect(screen.queryByRole('region', { name: 'Not sent' })).toBeNull();
+
+    unmount();
+    await openIt();
+    expect(notSent().getByLabelText('Message')).toHaveValue('is it the audit log?');
+  });
+
+  it('a turn that may have been taken is not said to be unsent', () => {
+    const op = { optimisticData: { query: 'q', unsent: { attachments: [], hasQuery: true, ambiguous: true }, request: { files: [new File([], 'a.log')] } } };
+    expect(unsentOf([op as never], [{ question: 'q' } as never])).toEqual([{ what: 'File a.log (it may have been sent)' }]);
+  });
+});
+
+describe('a refusal is the word that the case is archived', () => {
+  const header = () => screen.queryByRole('button', { name: 'Expand details' });
+  const DATELESS = 'This case was archived and is read-only.';
+
+  it('its row cannot be read: the notice without a date, the way to the record, and two reads in all', async () => {
+    archiveIt();
+    answers[`GET ${CASE_PATH}`] = () => wire(404, { detail: 'no such route' }, { 'x-error-code': 'OTHER' });
+    await openIt();
+    await settle();
+
+    expect(screen.getByText(DATELESS)).toBeInTheDocument();
+    expect(composer()).toBeNull();
+    expect(header()).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByText(/loading|welcome|error/i)).toBeNull();
+    expect(requests(CASE_PATH)).toHaveLength(2);
+    expect(contentReads()).toBe(2);
+    expect(JSON.stringify(caches.data)).not.toContain('rchived');
+    fireEvent.click(screen.getByRole('button', { name: 'Open the record' }));
+    expect(caches.dashboard).toHaveBeenCalledWith(`/cases/${CASE}`);
+
+    // Opened again: the row alone is asked. It reads live, and all comes back.
+    row = { ...LIVE_ROW };
+    answers = {};
+    await reopen();
+    expect(await screen.findByText('The log volume grew.')).toBeInTheDocument();
+    expect(composer()).toBeInTheDocument();
+    expect(header()).toBeInTheDocument();
+    expect(requests(`${CASE_PATH}/ui`)).toHaveLength(2);
+    expect(screen.queryByText(DATELESS)).toBeNull();
+  });
+
+  it('its row reads live: the header, the composer and the messages come back', async () => {
+    const once = () => { let asked = 0; return () => (asked++ === 0 ? archivedRefusal() : null); };
+    answers = { [`GET ${CASE_PATH}/ui`]: once(), [`GET ${CASE_PATH}/messages`]: once() };
+    await openIt();
+    await settle();
+
+    expect(await screen.findByText('The log volume grew.')).toBeInTheDocument();
+    expect(composer()).toBeInTheDocument();
+    expect(screen.queryByText(DATELESS)).toBeNull();
+    expect(header()).toBeInTheDocument();
+    expect(requests(`${CASE_PATH}/ui`)).toHaveLength(2);
+  });
+
+  it('a row that reads live and content that is refused: asked twice, then the refusal stands', async () => {
+    // Not a finished case: opening one of those reads its row twice of itself.
+    row = { ...LIVE_ROW, state: 'investigating', closure_reason: null, closed_at: null };
+    answers = { [`GET ${CASE_PATH}/ui`]: archivedRefusal };
+    const shown = watchShown();
+    await openIt();
+    for (let i = 0; i < 5; i++) await settle();
+    expect(shown()).not.toMatch(/error loading case/i);
+    expect(screen.getByText(DATELESS)).toBeInTheDocument();
+    expect(composer()).toBeNull();
+    expect(requests(`${CASE_PATH}/ui`)).toHaveLength(2);
+    expect(requests(CASE_PATH)).toHaveLength(2);
+  });
+
+  it('only its messages say so, and its row cannot be read: read-only all the same', async () => {
+    archiveIt();
+    answers = { [`GET ${CASE_PATH}`]: serverDown, [`GET ${CASE_PATH}/ui`]: serverDown };
+    await openIt();
+    expect(await screen.findByText(DATELESS)).toBeInTheDocument();
+    expect(composer()).toBeNull();
+  });
+
+  it('a refused question whose read-back fails: read-only all the same', async () => {
+    await openIt();
+    archiveIt();
+    answers[`GET ${CASE_PATH}`] = () => wire(404, { detail: 'no such route' }, { 'x-error-code': 'OTHER' });
+    await ask('is it the audit log?');
+    expect(screen.getAllByText(DATELESS).length).toBeGreaterThan(0);
+    expect(screen.getByRole('button', { name: 'Open the record' })).toBeInTheDocument();
+    expect(composer()).toBeNull();
+  });
+
+  it('after an undo, a question it refused stands after the messages, and can be sent again', async () => {
+    await openIt();
+    archiveIt();
+    await ask('is it the audit log?');
+    await reopen();
+    row = { ...LIVE_ROW };
+    await reopen();
+
+    const reply = await screen.findByText('The log volume grew.');
+    const refused = screen.getByText('is it the audit log?');
+    expect(reply.compareDocumentPosition(refused) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retry' })); });
+    expect(await screen.findByText(/It is the audit log/)).toBeInTheDocument();
+  });
+});
+
+describe('a rename that fails', () => {
+  it.each([
+    ['the server\'s own text', () => wire(400, { detail: 'A title needs a letter.' }), 'A title needs a letter.'],
+    ['that no permission was the reason', () => wire(403, { detail: 'Titles are locked.' }), 'Titles are locked.'],
+    ['a server error\'s text', serverDown, 'The title service is down.'],
+  ])('says why: %s', async (_what, answer, said) => {
+    await openIt();
+    answers[`PUT ${CASE_PATH}`] = answer;
+    await rename('Audit log');
+    const toast = await screen.findByRole('alert');
+    expect(toast).toHaveTextContent('Failed to update title');
+    expect(toast).toHaveTextContent(said);
+    expect(screen.queryByText('Audit log')).toBeNull();
+  });
+
+  it('of a case another account drives now: the driver notice', async () => {
+    await openIt();
+    row = { ...LIVE_ROW, driver_id: 'someone-else' };
+    answers[`PUT ${CASE_PATH}`] = () => wire(403, { detail: 'Only the driver may rename this case.' }, { 'x-error-code': 'CASE_NOT_DRIVER' });
+    await rename('Audit log');
+    const toast = await screen.findByRole('alert');
+    expect(toast).toHaveTextContent('Failed to update title');
+    expect(toast).toHaveTextContent("Only the case's driver can add to it.");
   });
 });
 

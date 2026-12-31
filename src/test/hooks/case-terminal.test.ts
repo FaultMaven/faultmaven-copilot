@@ -26,8 +26,7 @@ import {
   AuthenticationError,
   CaseTerminalError,
   CaseVersionConflictError,
-  UnknownError,
-  UserFacingError,
+  TitleNotChangedError,
 } from '@faultmaven/copilot-ui/lib/errors/types';
 import { pendingOpsManager } from '@faultmaven/copilot-ui/lib/optimistic';
 import type { OptimisticConversationItem } from '@faultmaven/copilot-ui/lib/optimistic';
@@ -154,12 +153,14 @@ describe('409 CASE_TERMINAL (contract 12.3.0)', () => {
   };
 
   /** What every path must show: the closed state, read back; one toast; no Retry anywhere. */
+  const refusalIn = (shown: unknown) => (shown instanceof TitleNotChangedError ? shown.originalError : shown);
   const expectClosedAndFinal = () => {
     expect(sent('GET', CASE_URL)).toHaveLength(1);
     expect(useAppStore.getState().activeCase?.state).toBe('closed');
     expect(useAppStore.getState().activeCase?.closed_at).toBe('2026-10-09T09:30:00Z');
     expect(mockShowError).toHaveBeenCalledTimes(1);
-    const shown = mockShowError.mock.calls[0][0];
+    // A rename says it under its own title.
+    const shown = refusalIn(mockShowError.mock.calls[0][0]);
     expect(shown).toBeInstanceOf(CaseTerminalError);
     expect(shown).not.toBeInstanceOf(CaseVersionConflictError);
     // The failed-operation banner is the only Retry a turn has.
@@ -258,7 +259,7 @@ describe('409 CASE_TERMINAL (contract 12.3.0)', () => {
 
     await rename();
 
-    expect(mockShowError.mock.calls[0][0]).toBeInstanceOf(CaseTerminalError);
+    expect(refusalIn(mockShowError.mock.calls[0][0])).toBeInstanceOf(CaseTerminalError);
     // The sidebar refetch is what moves the renamed case to its closed group.
     expect(useAppStore.getState().refreshSessions).toBe(listRefreshes + 1);
     expect(useAppStore.getState().activeCase).toMatchObject({ case_id: 'case-other', state: 'investigating' });
@@ -284,18 +285,17 @@ describe('409 CASE_TERMINAL (contract 12.3.0)', () => {
     expectClosedAndFinal();
   });
 
-  it('title rename refused with a 401: renders as before (a toast), never the sign-in modal', async () => {
+  it('title rename refused with a 401: a toast that says why, never the sign-in modal', async () => {
     routeWire(() => wire(401, { detail: 'bad token' }));
 
     await rename();
 
     expect(mockShowError).toHaveBeenCalledTimes(1);
     const shown = mockShowError.mock.calls[0][0];
-    expect(shown).not.toBeInstanceOf(UserFacingError);
     const rendered = ErrorClassifier.classify(shown);
     expect(rendered).not.toBeInstanceOf(AuthenticationError);
-    expect(rendered).toBeInstanceOf(UnknownError);
-    expect(rendered instanceof UnknownError && rendered.getDisplayOptions().displayType).toBe('toast');
+    expect(rendered).toMatchObject({ userTitle: 'Failed to update title', userMessage: 'Your session has expired.' });
+    expect(rendered instanceof TitleNotChangedError && rendered.getDisplayOptions().displayType).toBe('toast');
     expect(sent('GET', CASE_URL)).toHaveLength(0);
   });
 

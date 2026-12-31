@@ -39,20 +39,18 @@ export interface CaseTitleChangeDeps {
   /** `PUT /cases/{id}` — called only when the client is the origin of the change. */
   persistTitle: (caseId: string, title: string) => Promise<void>;
   /**
-   * The write failed. Handed the classified error for a case that is closed
-   * (`CaseTerminalError`), archived or being archived (`CaseArchivedError`,
-   * `CaseArchiveInProgressError`), or found gone by its read-back
-   * (`CaseNotFoundError`), so each can be shown as what it is; otherwise an
+   * The write failed. Handed the classified error for a case that is closed,
+   * archived, being archived, or found gone by its read-back; otherwise an
    * `Error` whose message says why (the driver notice for a case another
    * account drives, the server's text for anything else).
    */
   onPersistError: (error: unknown) => void;
   /**
    * Read the case row back (`refreshActiveCase`). Called on a 409
-   * `CASE_TERMINAL` or `CASE_ARCHIVED`: the case is closed or archived, and the
-   * panel should show it so. A retry of the rename can only meet the same refusal.
+   * `CASE_TERMINAL`, or `CASE_ARCHIVED` (`archived`): the panel should show the
+   * case so. A retry of the rename can only meet the same refusal.
    */
-  refreshCase: (caseId: string) => void;
+  refreshCase: (caseId: string, archived: boolean) => void;
   /**
    * Read the case back after a 403 or 404 (`readBackRefusedWrite`): only the
    * row can tell a case that is gone from one another account drives, and it
@@ -106,7 +104,7 @@ export async function applyCaseTitleChange(
 
     if (classified instanceof CaseTerminalError || classified instanceof CaseArchivedError) {
       deps.onPersistError(classified);
-      deps.refreshCase(caseId);
+      deps.refreshCase(caseId, classified instanceof CaseArchivedError);
     } else if (classified instanceof CaseArchiveInProgressError) {
       deps.onPersistError(new CaseArchiveInProgressError(CASE_ARCHIVE_IN_PROGRESS_TEXT, classified));
     } else if (isCaseWriteRefusal(error, classified)) {

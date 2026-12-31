@@ -19,6 +19,8 @@ export interface PendingOperation {
   createdAt: number;
   completedAt?: number;
   error?: string;
+  /** Not cleaned up by age (`keepFailed`). */
+  kept?: boolean;
 }
 
 export class PendingOperationsManager {
@@ -155,7 +157,7 @@ export class PendingOperationsManager {
       const isOld = age > maxAgeMs;
       const isFinished = operation.status === 'completed' || operation.status === 'failed';
 
-      if (isOld && isFinished) {
+      if (isOld && isFinished && !operation.kept) {
         toRemove.push(id);
       }
     });
@@ -169,6 +171,13 @@ export class PendingOperationsManager {
     // Elastic: stop timer when no operations remain
     if (this.operations.size === 0) {
       this.stopCleanupTimer();
+    }
+  }
+
+  /** The case is archived: what its failed turns carried is nowhere else, and the panel lists it. */
+  keepFailed(caseId: string): void {
+    for (const op of this.getByStatus('failed')) {
+      if (op.optimisticData?.caseId === caseId) op.kept = true;
     }
   }
 

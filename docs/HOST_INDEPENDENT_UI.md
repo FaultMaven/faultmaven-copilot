@@ -84,7 +84,8 @@ UI needed cross-context messaging for, modelled as the fact ("who is signed in
 now, or nobody") rather than the mechanism. The extension sources it from
 `runtime.onMessage` and from its credential key being cleared; a web host
 answers from its own auth layer, because another tab signing out is a real event
-on a web page.
+on a web page. The panel records `session.user` in its store as it mounts, so a
+host does not; a session reported ended is not recorded again.
 
 ### The two module singletons
 

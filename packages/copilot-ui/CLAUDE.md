@@ -161,8 +161,9 @@ message box (the turn result carries `refused`, so the composer keeps the refuse
 text and attachments instead of clearing), and
 call `refreshActiveCase` so the panel shows the case closed; the title rename
 (`titleChangeDeps`, `lib/state/case-title-deps.ts`) rolls back, shows it, reads
-the case back and refetches the list. Only `CaseTerminalError` is passed through
-there: every other rename failure keeps its old toast. A text-only question on a
+the case back and refetches the list. Every rename failure is a
+`TitleNotChangedError`: "Failed to update title" and why, always a toast (a 401
+opens no sign-in dialog from there); only a case found gone keeps its own. A text-only question on a
 closed case is still answered, so it never meets this); `CASE_DELETE_IN_PROGRESS`,
 the turn route's → `CaseDeleteInProgressError` (contract 14.14.0: a delete of the
 case is running and nothing ran; both turn hooks handle it as `CaseTerminalError`,
@@ -185,13 +186,19 @@ changed, as the success path); `CASE_VERSION_CONFLICT` and an unlabelled 409 →
 **An archived case** (contract 19.13.0, faultmaven#3576) reads `archive` on
 `GET /cases/{id}`. The panel shows it read-only: the notice with "Open the
 record" for the composer, under a deleting notice and over the driver's; the
-title for the header; no card, no suggestions, no request for its messages or
-`/ui` once the row says so. Opening it (`handleCaseSelect`) also drops its kept
-messages and the last-open pointer; nothing about being archived is stored, so
-after an undo it opens as live. 409 `CASE_ARCHIVED` → `CaseArchivedError`: both
-turn hooks handle it as `CaseTerminalError` and keep the refused question; the
-host is NOT told (its page would replace the panel), only "Open the record"
-tells it. Text left in the composer stays readable (`unsentOnly`). 503
+title for the header; no card, no suggestions, no Retry, no request for its
+messages or `/ui`. 409 `CASE_ARCHIVED` → `CaseArchivedError`, on any route, says
+the same until the row is read: `caseRefusedAsArchived` marks the case
+(`archivedCaseIds`, memory only) and reads its row, once per refused act. With
+no row the notice has no date; a row that reads live clears the mark and asks
+for the content again. Ask `openCaseArchived`, not the row. Opening it and
+reading `archive` (`handleCaseSelect`) also drops its kept messages and the
+last-open pointer; nothing about being archived is stored, so after an undo it
+opens as live. What no turn carried is listed as "Not sent" (`UnsentList`): the
+composer's text, paste, page and file, and what the failed operations carried.
+So both turn hooks fail the operation of a turn refused this way and do not
+remove it (`keepFailed`: not dropped by age). The host is NOT told (its page
+would replace the panel), only "Open the record" tells it. 503
 `CASE_ARCHIVE_IN_PROGRESS` → `CaseArchiveInProgressError`: nothing ran, never
 sent again by itself, the Retry sends the same key. The sentences and the rule
 "due" are `lib/cases/archive.ts`; `archives_at` moves with a turn, so
@@ -593,6 +600,10 @@ close, reports); delete is the creator's.
   never settles cannot hold the failure back.
   The failure's message shows, followed by the list's error when the reload
   failed; after 5 s the message goes and the list's error, if any, stays.
+- **Who is looking** is `currentUser` in the store, in every host: the panel
+  records its `session.user` as it mounts (`recordSignedInUser`), renders nothing
+  until another user's data is purged, and never records a session its host
+  reported ended. It does not reload.
 - **Read-only open case** (`lib/cases/driver.ts`): the extension host's
   `useActiveCaseDrivenByOther` (`src/extension/useActiveCaseDriver.ts`)
   passes `readOnly={isDrivenByOther(activeCase, currentUser.id)}`; unknown (a

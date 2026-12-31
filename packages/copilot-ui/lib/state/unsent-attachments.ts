@@ -84,9 +84,7 @@ export function unsentAttachmentsNotice(
    *
    * `noRetry`: the refusal is final (409 `CASE_TERMINAL`), so there is no Retry
    * to point at.
-   *
-   * `noComposer`: as `noRetry`, and the message box goes too (409
-   * `CASE_ARCHIVED`), so nothing is still in it.
+   * `noComposer`: the message box goes too (409 `CASE_ARCHIVED`).
    */
   options: { beforeSend?: boolean; noRetry?: boolean; noComposer?: boolean } = {},
 ): string | null {
@@ -109,9 +107,7 @@ export function unsentAttachmentsNotice(
   if (options.beforeSend) {
     return `${lead} ${verb} not sent.`;
   }
-  if (options.noComposer) {
-    return `${lead} ${outcome} to the case.`;
-  }
+  if (options.noComposer) return `${lead} ${outcome} to the case.`;
   if (options.noRetry) {
     return `${lead} ${outcome} to the case. ${them === 'it' ? 'It is' : 'They are'} still in the message box.`;
   }

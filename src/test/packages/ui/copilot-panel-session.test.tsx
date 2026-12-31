@@ -73,7 +73,7 @@ describe('CopilotPanel requires a session', () => {
   });
 
   // The FaultMaven session is minted and reused for this user only
-  // (faultmaven#1460): not the store's `currentUser`, which the Dashboard never sets.
+  // (faultmaven#1460), as the host names them.
   it("initialises the FaultMaven session for the host session's user", () => {
     const realInitializeSession = useAppStore.getState().initializeSession;
     const initializeSession = vi.fn().mockResolvedValue(undefined);
@@ -99,7 +99,7 @@ describe('CopilotPanel requires a session', () => {
  * whenever another tab signs the browser out.
  */
 describe('the panel reacts to the host reporting a sign-out', () => {
-  const OPERATOR: HostUser = { id: 'u1', username: 'op', roles: ['user'] };
+  const OPERATOR: HostUser = createStubHost().host.session.user;
 
   beforeEach(() => {
     useAppStore.setState({ currentUser: OPERATOR });

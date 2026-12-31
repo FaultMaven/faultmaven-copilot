@@ -12,6 +12,9 @@ import { UserCase, TurnIntent, QuerySource } from '../../../lib/api';
 import { createLogger } from '../../../lib/utils/logger';
 import { DRIVER_READ_ONLY_NOTICE } from '../../../lib/cases/driver';
 import { OPEN_RECORD_LABEL } from '../../../lib/cases/archive';
+import { useAppStore } from '../../../lib/state/store';
+import { openCaseArchived } from '../../../lib/state/slices/cases-slice';
+import { unsentOf } from './UnsentList';
 
 const log = createLogger('ChatInterface');
 
@@ -44,8 +47,6 @@ interface ChatInterfaceProps {
   readOnlyNotice?: string;
   /** Opens the record of an archived case; absent when the notice is another. */
   onOpenRecord?: () => void;
-  /** Who is looking: the date a case will be archived tells its driver more. */
-  viewerId?: string;
   setActiveCase?: (updater: (prev: UserCase | null) => UserCase | null) => void;
 }
 
@@ -68,10 +69,10 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
   readOnly,
   readOnlyNotice = DRIVER_READ_ONLY_NOTICE,
   onOpenRecord,
-  viewerId,
   setActiveCase
 }) => {
   const currentMessages = activeCaseId ? conversations[activeCaseId] || [] : [];
+  const archived = useAppStore(openCaseArchived);
 
   // Check if interaction is allowed — terminal cases allow text Q&A but not evidence
   const isTerminal = !!activeCase && (activeCase.state === 'resolved' || activeCase.state === 'closed');
@@ -116,8 +117,8 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
 
   return (
     <div className="flex flex-col h-full min-h-0 relative">
-      {/* Failed Operations Alert */}
-      {failedOperations.length > 0 && (
+      {/* Failed Operations Alert. Every line speaks of trying again: not of an archived case. */}
+      {failedOperations.length > 0 && !archived && (
         <div className="flex-shrink-0 p-4 space-y-2 bg-fm-surface border-b border-fm-border">
           {failedOperations.map((operation) => {
             const errorInfo = getErrorMessageForOperation(operation);
@@ -167,7 +168,6 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
           onDocumentView={onDocumentView}
           setActiveCase={setActiveCase}
           readOnly={readOnly}
-          viewerId={viewerId}
         />
       </div>
 
@@ -182,18 +182,15 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
         >
           {readOnlyNotice}
           {onOpenRecord && (
-            <button type="button" onClick={onOpenRecord} className="ml-1 text-fm-accent hover:underline">
-              {OPEN_RECORD_LABEL}
-            </button>
+            <button type="button" onClick={onOpenRecord} className="ml-1 text-fm-accent hover:underline">{OPEN_RECORD_LABEL}</button>
           )}
         </div>
       )}
-      {/* A case can turn out archived while something is typed for it: the
-          composer then stays only to show that text, never to send it. */}
-      {(!readOnly || activeCase?.archive) && (
+      {/* Archived: the composer only lists what was not sent. */}
+      {(!readOnly || archived) && (
       <UnifiedInputBar
         ref={composerRef}
-        unsentOnly={readOnly}
+        unsent={archived ? unsentOf(failedOperations, currentMessages) : undefined}
         onBusyChange={setComposerBusy}
         // What is typed or staged belongs to this case (#339).
         caseId={activeCaseId ?? null}
