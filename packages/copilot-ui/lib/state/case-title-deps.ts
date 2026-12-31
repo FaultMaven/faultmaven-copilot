@@ -4,11 +4,13 @@
  * reverting either failure arm left every test passing.
  */
 import { updateCaseTitle } from '../api/services/case-service';
-import { CaseNotFoundError, CaseTerminalError } from '../errors/types';
+import { CaseArchivedError, CaseArchiveInProgressError, CaseNotFoundError, CaseTerminalError } from '../errors/types';
 import type { CaseTitleChangeDeps } from './case-title-change';
 import { getEpoch } from './session-epoch';
 import { useAppStore } from './store';
 import { readBackRefusedWrite } from './write-refused';
+
+const SHOWN_WHOLE = [CaseTerminalError, CaseArchivedError, CaseArchiveInProgressError, CaseNotFoundError];
 
 export function titleChangeDeps(
   showError: (error: unknown) => void,
@@ -22,11 +24,11 @@ export function titleChangeDeps(
     setConversationTitles: (updater) => useAppStore.getState().setConversationTitles(updater),
     setTitleSources: (updater) => useAppStore.getState().setTitleSources(updater),
     persistTitle: updateCaseTitle,
-    // Only a 409 CASE_TERMINAL and a case found gone are shown as their own
-    // class. Every other failure keeps the toast it had: passing any
+    // Only a closed or archived case, one being archived, and one found gone are
+    // shown as their own class. Every other failure keeps the toast it had: passing any
     // classified error through would turn a 401's AuthenticationError into the
     // blocking sign-in modal.
-    onPersistError: (error) => showError(error instanceof CaseTerminalError || error instanceof CaseNotFoundError ? error : {
+    onPersistError: (error) => showError(SHOWN_WHOLE.some((cls) => error instanceof cls) ? error : {
       title: 'Failed to update title',
       message: error instanceof Error ? error.message : 'Unknown error',
       type: 'error'

@@ -7,17 +7,20 @@ import {
   hasAssuranceLabel,
   formatDuration,
 } from './case-header/shared';
+import { archivingNotice } from '../../../lib/cases/archive';
 import type { UserCase } from '../../../types/case';
 import type { CaseUIResponse } from '../../../types/case';
 
 interface ResolutionActionsCardProps {
   activeCase: UserCase;
   caseData: CaseUIResponse | null;
+  viewerId?: string;
 }
 
 const ResolutionActionsCardComponent: React.FC<ResolutionActionsCardProps> = ({
   activeCase,
   caseData,
+  viewerId,
 }) => {
   const isResolved = activeCase.state === 'resolved';
   const isClosed = activeCase.state === 'closed';
@@ -59,6 +62,11 @@ const ResolutionActionsCardComponent: React.FC<ResolutionActionsCardProps> = ({
   if (durationMinutes !== null) statsParts.push(formatDuration(durationMinutes));
   if (turnsTaken !== null) statsParts.push(`${turnsTaken} turns`);
 
+  const dateNotice = archivingNotice(activeCase.archives_at, Boolean(viewerId) && activeCase.driver_id === viewerId);
+  const archivingLine = dateNotice && (
+    <p className="text-fm-text-secondary text-fm-xs mt-0.5">{dateNotice}</p>
+  );
+
   if (isResolved) {
     return (
       <div className="flex items-start gap-2 bg-fm-success/5 border border-fm-success/20 rounded-fm-card px-3 py-2 mx-4 mb-2">
@@ -86,6 +94,7 @@ const ResolutionActionsCardComponent: React.FC<ResolutionActionsCardProps> = ({
           <p className="text-fm-text-tertiary text-fm-xs mt-0.5">
             Ask questions or request a runbook from this case.
           </p>
+          {archivingLine}
         </div>
       </div>
     );
@@ -107,6 +116,7 @@ const ResolutionActionsCardComponent: React.FC<ResolutionActionsCardProps> = ({
         <p className="text-fm-text-tertiary text-fm-xs mt-0.5">
           Ask questions about this case.
         </p>
+        {archivingLine}
       </div>
     </div>
   );

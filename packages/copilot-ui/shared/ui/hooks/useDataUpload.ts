@@ -38,6 +38,7 @@ import {
   TurnReplayUnavailableError,
   CaseTerminalError,
   CaseDeleteInProgressError,
+  CaseArchivedError,
   CaseNotFoundError,
   PermissionError,
   isUnlabelledNotFound,
@@ -188,9 +189,11 @@ export function useDataUpload(onCaseChanged?: (caseId: string) => void) {
       if (
         classified instanceof CaseTerminalError ||
         classified instanceof CaseDeleteInProgressError ||
+        classified instanceof CaseArchivedError ||
         classified instanceof CaseNotFoundError
       ) {
-        // The case is resolved or closed, a delete of it is running, or it is
+        // The case is resolved or closed, a delete of it is running, it is
+        // archived (the host is not told, as on the message path), or it is
         // gone (a 404: deleted elsewhere, #384): it takes no new data, and
         // resending the same files can only meet the same answer. No failed op
         // (so no Retry in the banner); the bubble says why and names what was
@@ -204,10 +207,12 @@ export function useDataUpload(onCaseChanged?: (caseId: string) => void) {
         }
         const why = classified instanceof CaseTerminalError
           ? 'the case is terminal'
-          : classified instanceof CaseDeleteInProgressError ? 'the case is being deleted' : 'the case no longer exists';
+          : classified instanceof CaseDeleteInProgressError ? 'the case is being deleted'
+            : classified instanceof CaseArchivedError ? 'the case is archived' : 'the case no longer exists';
         log.warn(`Turn refused: ${why}`, { caseId: targetCaseId });
         // A received refusal: nothing was added, definitely.
-        const notAdded = unsentAttachmentsNotice({ ...unsent, ambiguous: false }, { noRetry: true });
+        const notAdded = unsentAttachmentsNotice({ ...unsent, ambiguous: false },
+          classified instanceof CaseArchivedError ? { noComposer: true } : { noRetry: true });
         const chatError = notAdded ? `${classified.bubbleText}\n\n${notAdded}` : classified.bubbleText;
         pendingOpsManager.remove(aiMessageId);
         setConversations(prev => ({

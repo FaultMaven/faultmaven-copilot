@@ -1,0 +1,398 @@
+/**
+ * An archived case in the panel (contract 19.13.0, faultmaven#3576): read-only,
+ * with a way to its record, however it is reached: opened from the list, by the
+ * host or as the last case, or archived while it is open. The whole panel over
+ * the real store and case service; only the wire (`fetchWithTimeout`) and the
+ * host are stubs. Dates are built in local time, as the viewer reads them.
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import React from 'react';
+import CopilotPanel, { type InitialCase } from '@faultmaven/copilot-ui/shared/ui/CopilotPanel';
+import { useAppStore, CONVERSATION_CACHE_VERSION, CONVERSATION_CACHE_VERSION_KEY } from '@faultmaven/copilot-ui/lib/state/store';
+import { setApiTransport } from '@faultmaven/copilot-ui/lib/api/transport';
+import { setHostStore } from '@faultmaven/copilot-ui/lib/host-store';
+import { queryClient } from '@faultmaven/copilot-ui/lib/api/query-client';
+import { caseCacheManager } from '@faultmaven/copilot-ui/lib/cache/case-cache';
+import { pendingOpsManager } from '@faultmaven/copilot-ui/lib/optimistic';
+import { createStubHost } from '../../support/host';
+
+vi.mock('@faultmaven/copilot-ui/lib/utils/logger', () => ({
+  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+}));
+const fetchWithTimeout = vi.fn();
+vi.mock('@faultmaven/copilot-ui/lib/utils/fetch-timeout', () => ({
+  fetchWithTimeout: (...args: unknown[]) => fetchWithTimeout(...args),
+}));
+
+const CASE = 'case-1';
+const POINTER = 'faultmaven_current_case';
+const NOTICE = 'This case was archived on December 20, 2026 and is read-only.';
+const REFUSED = 'Not sent. This case was archived and is read-only.';
+const BEING_ARCHIVED = 'This case is being archived. Your message was not sent. Try again in a minute.';
+const ARCHIVE = { archived_at: new Date(2026, 11, 20, 23, 30).toISOString() };
+const LIVE_ROW = {
+  case_id: CASE, title: 'Disk pressure', state: 'closed', closure_reason: 'other', closed_at: '2026-09-01T09:00:00Z',
+  created_at: '2026-08-31T09:00:00Z', updated_at: '2026-09-01T09:00:00Z',
+  user_id: 'stub-user', driver_id: 'stub-user', enterprise_id: 'e1', archive: null, archives_at: null,
+};
+const MESSAGES = [
+  { message_id: 'm1', role: 'user', content: 'why is the disk full?', created_at: '2026-09-01T08:00:00Z', turn_number: 1 },
+  { message_id: 'm2', role: 'assistant', content: 'The log volume grew.', created_at: '2026-09-01T08:01:00Z', turn_number: 1 },
+];
+
+/** The server: the case row, and what a turn, a rename or a generated title meets while the case is live. */
+let row: Record<string, unknown>;
+let refusal: ReturnType<typeof wire> | null;
+/** Holds the answer to the case row back until it resolves. */
+let rowHeld: Promise<void> | null;
+let caches: ReturnType<typeof createStubHost>;
+
+const wire = (status: number, body: unknown, headers: Record<string, string> = {}) =>
+  ({ ok: status < 300, status, statusText: '', headers: new Headers(headers), json: async () => body });
+const archivedRefusal = () => wire(409, { detail: 'This case is archived and read-only.' }, { 'x-error-code': 'CASE_ARCHIVED' });
+const inProgress = () => wire(503, { detail: 'Nothing was saved; try again shortly.' }, { 'x-error-code': 'CASE_ARCHIVE_IN_PROGRESS', 'retry-after': '60' });
+const requests = (path: string, method = 'GET') =>
+  (fetchWithTimeout.mock.calls as [string, RequestInit?][]).filter(([url, init]) =>
+    new URL(url).pathname === path && (init?.method ?? 'GET') === method);
+const CASE_PATH = `/api/v1/cases/${CASE}`;
+const contentReads = () => requests(`${CASE_PATH}/messages`).length + requests(`${CASE_PATH}/ui`).length;
+/** Archived on the server from now on: every write and every read of the content is refused. */
+const archiveIt = () => { row = { ...LIVE_ROW, archive: ARCHIVE }; };
+
+function serve(path: string, method: string) {
+  if (path === '/api/v1/cases' && method === 'GET') return wire(200, { cases: row.archive ? [] : [row] });
+  if (path === CASE_PATH && method === 'GET') return wire(200, row);
+  if (row.archive) return archivedRefusal();
+  if (path === `${CASE_PATH}/messages`) return wire(200, { messages: MESSAGES, total_count: 2 });
+  if (path === `${CASE_PATH}/ui`) return wire(200, { case_id: CASE, state: row.state, title: 'Disk pressure', current_turn: 1 });
+  if (refusal) return refusal;
+  if (path === `${CASE_PATH}/turns`) {
+    row = { ...row, archives_at: new Date(2027, 2, 30, 12).toISOString() };
+    return wire(200, { agent_response: 'It is the audit log.', turn_number: 2, case_state: 'closed',
+      suggested_actions: [{ type: 'DECIDE', label: 'Make it a runbook', payload: 'Make it a runbook.' }] });
+  }
+  if (method === 'PUT') return wire(200, row);
+  throw new Error(`unrouted ${method} ${path}`);
+}
+
+beforeEach(async () => {
+  vi.clearAllMocks();
+  vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: false }));
+  Element.prototype.scrollIntoView = vi.fn(); // the renamed row; jsdom has none
+  row = { ...LIVE_ROW };
+  refusal = null;
+  rowHeld = null;
+  caches = createStubHost();
+  setHostStore(caches.store);
+  setApiTransport({ baseUrl: async () => 'http://localhost:8090', accessToken: async () => 'test-token', sessionId: async () => null,
+    clearSession: async () => undefined, onUnauthorized: async () => 'ended' as const });
+  fetchWithTimeout.mockImplementation(async (url: string, init: RequestInit = {}) => {
+    const path = new URL(url).pathname;
+    if (path === '/api/v1/sessions') return wire(200, { session_id: 's1', user_id: 'stub-user', client_id: 'k1', status: 'active' });
+    if (path === CASE_PATH) await rowHeld;
+    if (path.startsWith('/api/v1/cases')) return serve(path, init.method ?? 'GET');
+    throw new Error(`unrouted ${url}`);
+  });
+  queryClient.clear();
+  pendingOpsManager.clear();
+  await caseCacheManager.invalidateCache();
+  useAppStore.setState({
+    initializingCapabilities: false, capabilitiesError: null, sidebarCollapsed: false, sessionId: 's1',
+    activeCaseId: null, activeCase: null, hasUnsavedNewChat: false, conversations: {}, conversationTitles: {}, titleSources: {},
+    pendingOperations: {}, deletingCaseIds: {}, writeDeniedCaseIds: {}, goneCaseNotice: null,
+  } as never);
+});
+afterEach(() => vi.unstubAllGlobals());
+
+const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+const composer = () => screen.queryByRole('form', { name: 'Message Input' });
+const onCaseChanged = vi.fn();
+
+async function mount(options: { initialCase?: InitialCase; readOnly?: boolean; stored?: boolean } = {}) {
+  if (options.stored) {
+    Object.assign(caches.data, {
+      [POINTER]: CASE,
+      [CONVERSATION_CACHE_VERSION_KEY]: CONVERSATION_CACHE_VERSION,
+      conversations: { [CASE]: [{ id: 'm1', question: 'why is the disk full?', timestamp: '2026-09-01T08:00:00Z', turn_number: 1 }] },
+    });
+  }
+  render(<CopilotPanel host={caches.host} initialCase={options.initialCase} readOnly={options.readOnly} onCaseChanged={onCaseChanged} />);
+  await settle();
+  await settle();
+}
+const openIt = () => mount({ initialCase: { kind: 'existing', caseId: CASE } });
+async function ask(text: string) {
+  fireEvent.change(screen.getByLabelText('Type your message'), { target: { value: text } });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send message' })); });
+  await settle();
+}
+
+describe('a case opened and read as archived', () => {
+  const WAYS = {
+    'by the host': () => openIt(),
+    'as the last case, with its messages stored': () => mount({ stored: true }),
+    'from a list that still has it': async () => {
+      row = { ...LIVE_ROW };
+      await mount();
+      archiveIt();
+      fireEvent.click(await screen.findByText('Disk pressure'));
+      await settle();
+    },
+  };
+
+  it.each(Object.entries(WAYS))('%s: the notice, the way to the record, and nothing of the case', async (_way, open) => {
+    archiveIt();
+    await open();
+
+    expect(await screen.findByText(NOTICE)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Open the record' })).toBeInTheDocument();
+    expect(composer()).toBeNull();
+    // No error of the refused first reads, no card, no welcome, no kept message.
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByText(/error loading case|no case data|welcome to faultmaven|case closed/i)).toBeNull();
+    await waitFor(() => expect(screen.queryByText('why is the disk full?')).toBeNull());
+    // Forgotten in storage and on the list, and the content asked for once at most.
+    expect(caches.data[POINTER]).toBeUndefined();
+    expect(useAppStore.getState().conversations).toEqual({});
+    await waitFor(() => expect(within(screen.getByRole('main')).getByText('Disk pressure')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getAllByText('Disk pressure')).toHaveLength(1));
+    expect(requests(`${CASE_PATH}/ui`).length).toBeLessThanOrEqual(1);
+    expect(requests(`${CASE_PATH}/messages`).length).toBeLessThanOrEqual(1);
+    expect(onCaseChanged).not.toHaveBeenCalled();
+
+    // Known to be archived, opening it again asks for the row alone.
+    const before = contentReads();
+    act(() => useAppStore.getState().handleCaseSelect(CASE));
+    await settle();
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: ['caseUI', CASE] }); });
+    expect(contentReads()).toBe(before);
+    expect(screen.getByText(NOTICE)).toBeInTheDocument();
+  });
+
+  it('its first reads refused before the row says why: no error in between', async () => {
+    let answer = () => {};
+    rowHeld = new Promise((resolve) => { answer = resolve; });
+    archiveIt();
+    await openIt();
+    expect(contentReads()).toBe(2);
+    expect(screen.queryByText(/error loading case|no case data|welcome to faultmaven/i)).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    await act(async () => { answer(); });
+    expect(await screen.findByText(NOTICE)).toBeInTheDocument();
+  });
+
+  it('after an undo the next open is a live case, messages and all', async () => {
+    archiveIt();
+    await openIt();
+    expect(screen.getByText(NOTICE)).toBeInTheDocument();
+    expect(JSON.stringify(caches.data)).not.toContain('archive');
+
+    row = { ...LIVE_ROW };
+    act(() => useAppStore.getState().handleCaseSelect(CASE));
+    expect(await screen.findByText('The log volume grew.')).toBeInTheDocument();
+    expect(composer()).toBeInTheDocument();
+    expect(screen.queryByText(NOTICE)).toBeNull();
+    expect(caches.data[POINTER]).toBe(CASE);
+  });
+
+  it('"Open the record" goes to the case\'s page, then tells the host to read the case again', async () => {
+    archiveIt();
+    await openIt();
+    fireEvent.click(screen.getByRole('button', { name: 'Open the record' }));
+
+    expect(caches.dashboard).toHaveBeenCalledWith(`/cases/${CASE}`);
+    expect(onCaseChanged.mock.calls).toEqual([[CASE]]);
+    expect(caches.dashboard.mock.invocationCallOrder[0]).toBeLessThan(onCaseChanged.mock.invocationCallOrder[0]);
+  });
+
+  it('says archived over who drives it, and being deleted over both', async () => {
+    row = { ...LIVE_ROW, archive: ARCHIVE, driver_id: 'someone-else' };
+    await mount({ initialCase: { kind: 'existing', caseId: CASE, readOnly: true }, readOnly: true });
+    expect(screen.getByRole('note')).toHaveTextContent(NOTICE);
+
+    row = { ...row, deleting: true };
+    await act(async () => { await useAppStore.getState().readCaseBack(CASE); });
+    expect(screen.getByRole('note')).toHaveTextContent('This case is being deleted, so nothing more can be added to it.');
+    expect(screen.queryByRole('button', { name: 'Open the record' })).toBeNull();
+  });
+});
+
+describe('a case archived while it is open', () => {
+  it('by a question: it stays, with the reason under it, and the composer gives way', async () => {
+    await openIt();
+    await ask('what grew?');
+    expect(await screen.findByText('Make it a runbook')).toBeInTheDocument();
+    onCaseChanged.mockClear();
+    fetchWithTimeout.mockClear();
+    archiveIt();
+    await ask('is it the audit log?');
+
+    expect(await screen.findByText(NOTICE)).toBeInTheDocument();
+    expect(composer()).toBeNull();
+    expect(screen.getByText('is it the audit log?')).toBeInTheDocument();
+    expect(screen.getByText(REFUSED)).toBeInTheDocument();
+    expect(screen.getByText('The log volume grew.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.queryByText('Make it a runbook')).toBeNull();
+    expect(requests(`${CASE_PATH}/turns`, 'POST')).toHaveLength(1);
+    // The page around the panel would replace it, and the question with it.
+    expect(onCaseChanged).not.toHaveBeenCalled();
+
+    // Opened again, what the server had goes; the question it never took stays.
+    act(() => useAppStore.getState().handleCaseSelect(CASE));
+    await waitFor(() => expect(screen.queryByText('The log volume grew.')).toBeNull());
+    expect(screen.getByText('is it the audit log?')).toBeInTheDocument();
+  });
+
+  it('by an upload: names what was not added, and keeps the pasted text to be copied', async () => {
+    row = { ...LIVE_ROW, state: 'investigating', closure_reason: null, closed_at: null };
+    await openIt();
+    fireEvent.click(screen.getByRole('button', { name: 'Paste data' }));
+    fireEvent.change(screen.getByRole('textbox', { name: /paste/i }), { target: { value: 'ERROR disk full' } });
+    archiveIt();
+    await ask('read this');
+
+    expect(await screen.findByText(NOTICE)).toBeInTheDocument();
+    expect(screen.getByText(/Your message and the pasted text were not added to the case\.$/)).toBeInTheDocument();
+    expect(screen.queryByText(/still in the message box/)).toBeNull();
+    expect(screen.getByLabelText(/Not sent/)).toHaveValue('read this\n\nERROR disk full');
+    // Found closed as well as archived: still not told.
+    expect(onCaseChanged).not.toHaveBeenCalled();
+  });
+
+  it('by a rename: the old title, the reason, and text typed meanwhile can be copied', async () => {
+    await openIt();
+    fireEvent.change(screen.getByLabelText('Type your message'), { target: { value: 'half a question' } });
+    archiveIt();
+    await rename('Audit log');
+
+    expect(await screen.findByText(NOTICE)).toBeInTheDocument();
+    expect(screen.getByText('This case was archived and is read-only.')).toBeInTheDocument();
+    expect(screen.queryByText('Audit log')).toBeNull();
+    expect(screen.getByLabelText(/Not sent/)).toHaveValue('half a question');
+    expect(screen.getByText('The log volume grew.')).toBeInTheDocument();
+  });
+
+  it('by a generated title: the reason, and the case leaves the list', async () => {
+    await openIt();
+    archiveIt();
+    await menu('Generate title');
+    expect(await screen.findByText('This case was archived and is read-only.')).toBeInTheDocument();
+    expect(await screen.findByText(NOTICE)).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^Menu for/ })).toBeNull());
+  });
+
+  it('by a read of its content: the refusal has the case read again, and is no error', async () => {
+    await openIt();
+    archiveIt();
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: ['caseUI', CASE] }); });
+    expect(await screen.findByText(NOTICE)).toBeInTheDocument();
+    expect(requests(`${CASE_PATH}/ui`)).toHaveLength(2);
+    expect(screen.queryByText(/error loading case/i)).toBeNull();
+  });
+});
+
+async function menu(item: string) {
+  fireEvent.click(screen.getByRole('button', { name: 'Menu for Disk pressure' }));
+  await act(async () => { fireEvent.click(screen.getByText(item)); });
+  await settle();
+}
+async function rename(title: string) {
+  await menu('Rename');
+  const box = screen.getByDisplayValue('Disk pressure');
+  fireEvent.change(box, { target: { value: title } });
+  await act(async () => { fireEvent.keyDown(box, { key: 'Enter' }); });
+  await settle();
+}
+
+describe('a case being archived (503)', () => {
+  it('a question: not sent again by itself; Retry sends the same key', async () => {
+    await openIt();
+    refusal = inProgress();
+    await ask('is it the audit log?');
+
+    expect(screen.getAllByText(BEING_ARCHIVED).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Nothing was saved; try again shortly/)).toBeNull();
+    expect(composer()).toBeInTheDocument();
+    expect(requests(`${CASE_PATH}/turns`, 'POST')).toHaveLength(1);
+
+    refusal = null;
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retry' })); });
+    expect(await screen.findByText('It is the audit log.')).toBeInTheDocument();
+    const keys = requests(`${CASE_PATH}/turns`, 'POST').map(([, init]) => new Headers(init?.headers).get('Idempotency-Key'));
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+  });
+
+  it('an upload: says so, names the paste, and Retry sends it again', async () => {
+    row = { ...LIVE_ROW, state: 'investigating', closure_reason: null, closed_at: null };
+    await openIt();
+    refusal = inProgress();
+    fireEvent.click(screen.getByRole('button', { name: 'Paste data' }));
+    fireEvent.change(screen.getByRole('textbox', { name: /paste/i }), { target: { value: 'ERROR disk full' } });
+    await ask('read this');
+    const said = screen.getAllByText(/Your message and the pasted text were not added to the case\. Retry sends them again\./);
+    expect(said).toHaveLength(2); // under the message, and in the banner with the Retry
+    expect(screen.getAllByText(BEING_ARCHIVED).length).toBeGreaterThan(0);
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(requests(`${CASE_PATH}/turns`, 'POST')).toHaveLength(1);
+  });
+
+  it.each([
+    ['a rename', () => rename('Audit log')],
+    ['a generated title', () => menu('Generate title')],
+  ])('%s: says so without a word of a message, and keeps the title', async (_write, write) => {
+    await openIt();
+    refusal = inProgress();
+    await write();
+    expect(await screen.findByText('This case is being archived. Try again in a minute.')).toBeInTheDocument();
+    expect(screen.queryByText('Audit log')).toBeNull();
+    expect(composer()).toBeInTheDocument();
+  });
+});
+
+describe('a finished case that will be archived', () => {
+  const AFTER = 'After that you can read it, but you cannot ask more questions about it.';
+  const AHEAD = `This case will be archived on January 9, 2099. ${AFTER}`;
+  const ahead = new Date(2099, 0, 9, 1).toISOString();
+
+  it('says when, and tells its driver alone what a question does; a turn moves the date', async () => {
+    row = { ...LIVE_ROW, archives_at: ahead };
+    await openIt();
+    expect(screen.getByText(`${AHEAD} A question asked before then keeps it open for another 90 days.`)).toBeInTheDocument();
+
+    fetchWithTimeout.mockClear();
+    await ask('is it the audit log?');
+    expect(await screen.findByText(/It is the audit log/)).toBeInTheDocument();
+    expect(requests(CASE_PATH)).toHaveLength(1);
+    expect(screen.queryByText(/January 9, 2099/)).toBeNull();
+    expect(screen.getByText(/archived on March 30, 2027|will be archived soon/)).toBeInTheDocument();
+  });
+
+  it('for another reader: when, and nothing of asking', async () => {
+    row = { ...LIVE_ROW, state: 'resolved', archives_at: ahead, driver_id: 'someone-else' };
+    await mount({ initialCase: { kind: 'existing', caseId: CASE }, readOnly: true });
+    expect(screen.getByText(AHEAD)).toBeInTheDocument();
+  });
+
+  it('past its date: soon', async () => {
+    row = { ...LIVE_ROW, archives_at: '2020-01-01T00:00:00Z' };
+    await openIt();
+    expect(screen.getByText(`This case will be archived soon. ${AFTER}`)).toBeInTheDocument();
+  });
+
+  it('a server that sends neither field: a closed case as before, read once', async () => {
+    const { archive: _a, archives_at: _b, ...older } = LIVE_ROW;
+    row = older;
+    await openIt();
+    expect(composer()).toBeInTheDocument();
+    expect(screen.getByText(/Ask questions about this case/)).toBeInTheDocument();
+    expect(screen.queryByText(/archived/)).toBeNull();
+    fetchWithTimeout.mockClear();
+    await ask('is it the audit log?');
+    expect(requests(CASE_PATH)).toHaveLength(0);
+  });
+});

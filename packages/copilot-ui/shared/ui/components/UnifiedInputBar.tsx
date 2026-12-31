@@ -136,6 +136,12 @@ export interface UnifiedInputBarProps {
    */
   caseId?: string | null;
 
+  /**
+   * The case turned out to be archived: nothing can be sent. Text typed or
+   * pasted for it and not sent is shown to be copied; with none, nothing is.
+   */
+  unsentOnly?: boolean;
+
   // Configuration
   maxLength?: number;
   placeholder?: string;
@@ -224,6 +230,7 @@ export function UnifiedInputBar({
   maxLength = INPUT_LIMITS.MAX_QUERY_LENGTH,
   placeholder = "Ask a question or paste data...",
   caseId = null,
+  unsentOnly = false,
   ref,
   onBusyChange,
 }: UnifiedInputBarProps) {
@@ -846,6 +853,16 @@ export function UnifiedInputBar({
   const isInputDisabled = isProcessing;
   const hasOpenDraft = showPasteScratchpad && pasteDraft.trim().length > 0;
   const canSubmit = (input.trim() || hasAnyAttachment || hasOpenDraft) && !isProcessing;
+
+  if (unsentOnly) {
+    const unsent = [input, showPasteScratchpad ? pasteDraft : stagedPastedContent].filter((text) => text.trim()).join('\n\n');
+    return unsent && (
+      <label className="flex-shrink-0 px-4 pb-3 bg-fm-surface text-xs text-fm-text-tertiary">
+        Not sent. You can copy your text here:
+        <textarea readOnly value={unsent} rows={3} className="mt-1 w-full bg-fm-surface-alt border border-fm-border rounded px-2 py-1 text-fm-text-primary" />
+      </label>
+    );
+  }
 
   return (
     <div

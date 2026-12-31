@@ -133,10 +133,10 @@ deadline: about 14 over the 660 s fallback with no upload before a 202, about
 so up to about 26 or 78 over the 660 s fallback with no upload; another
 deadline fits more reads or fewer) ·
 `TimeoutError`, `ServerError`, `CaseVersionConflictError`,
-`CaseWorkInProgressError`, `CaseDeleteUnavailableError`,
+`CaseWorkInProgressError`, `CaseDeleteUnavailableError`, `CaseArchiveInProgressError`,
 `RequestInProgressError`, `UnknownError` manual_retry · `ValidationError` user_fix_required ·
 `QuotaExhaustedError`, `TurnReplayUnavailableError`, `CaseTerminalError`,
-`CaseDeleteInProgressError` graceful_degradation ·
+`CaseDeleteInProgressError`, `CaseArchivedError` graceful_degradation ·
 `IdempotencyKeyReuseError` manual_retry (under a fresh key) ·
 `SessionSwitchedError` none (category `notice`; the host's stored session is
 another user's, so the request was not sent and nothing ends; never
@@ -181,6 +181,21 @@ or the panel unmounting (`stopDeletingRereads`). Past the cap the flag stands
 until the next read (opening the case again). For either code, both hooks write nothing once the session has
 changed, as the success path); `CASE_VERSION_CONFLICT` and an unlabelled 409 →
 `CaseVersionConflictError`.
+
+**An archived case** (contract 19.13.0, faultmaven#3576) reads `archive` on
+`GET /cases/{id}`. The panel shows it read-only: the notice with "Open the
+record" for the composer, under a deleting notice and over the driver's; the
+title for the header; no card, no suggestions, no request for its messages or
+`/ui` once the row says so. Opening it (`handleCaseSelect`) also drops its kept
+messages and the last-open pointer; nothing about being archived is stored, so
+after an undo it opens as live. 409 `CASE_ARCHIVED` → `CaseArchivedError`: both
+turn hooks handle it as `CaseTerminalError` and keep the refused question; the
+host is NOT told (its page would replace the panel), only "Open the record"
+tells it. Text left in the composer stays readable (`unsentOnly`). 503
+`CASE_ARCHIVE_IN_PROGRESS` → `CaseArchiveInProgressError`: nothing ran, never
+sent again by itself, the Retry sends the same key. The sentences and the rule
+"due" are `lib/cases/archive.ts`; `archives_at` moves with a turn, so
+`applyTurnCaseState` reads the case again.
 
 **A case that is gone is `CaseNotFoundError`** (#384). The API labels the 404
 of a case lookup that came back empty `x-error-code: CASE_NOT_FOUND`, on any

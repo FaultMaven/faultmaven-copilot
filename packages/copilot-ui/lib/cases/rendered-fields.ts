@@ -10,7 +10,7 @@ import type { UserCase } from '../../types/case';
 
 export const RENDERED_CASE_FIELDS = [
   'case_id', 'state', 'outcome', 'closure_reason', 'closed_at', 'resolved_at',
-  'created_at', 'priority', 'description',
+  'created_at', 'priority', 'description', 'title', 'driver_id', 'archive', 'archives_at',
 ] as const satisfies readonly (keyof UserCase)[];
 
 export function sameRenderedCase(a: UserCase | null | undefined, b: UserCase | null | undefined): boolean {

@@ -119,6 +119,10 @@ const FIELD_CHANGES: Record<string, unknown> = {
   created_at: '2026-11-30T00:00:00Z',
   priority: 'high',
   description: 'Pool exhausted again',
+  title: 'Another title',
+  driver_id: 'someone-else',
+  archive: { archived_at: '2026-12-20T00:00:00Z' },
+  archives_at: '2027-01-09T00:00:00Z',
 };
 
 describe('each rendered case field changed alone re-renders', () => {
@@ -135,7 +139,9 @@ describe('each rendered case field changed alone re-renders', () => {
 
     const win = render(wrap(base));
     win.rerender(wrap(next));
-    expect(seen.headerCases.at(-1)).toBe(next);
+    // An archived case has its title in place of the header.
+    if (field === 'archive') expect(win.container.querySelector('h2')).toHaveTextContent(next.title);
+    else expect(seen.headerCases.at(-1)).toBe(next);
   });
 
   it('a new resolved_at updates the card duration', () => {

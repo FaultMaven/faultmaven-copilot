@@ -155,6 +155,13 @@ describe('extensionHost.navigation', () => {
     expect(b.tabs.update).not.toHaveBeenCalled();
   });
 
+  // "Open the record" of an archived case, on an extension nobody configured.
+  it("opens the Cloud Dashboard's page when no Dashboard address is set", async () => {
+    b.storage.local.get.mockResolvedValue({});
+    await extensionHost.navigation.dashboard('/cases/case-1');
+    expect(b.tabs.create).toHaveBeenCalledWith({ url: 'https://app.faultmaven.ai/cases/case-1' });
+  });
+
   // Focus-or-create. Navigating a tab that is already on the target throws away
   // its scroll position and any form state, so an already-correct tab is only
   // focused.

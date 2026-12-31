@@ -30,6 +30,7 @@ import { titleChangeDeps } from "../../lib/state/case-title-deps";
 import { idMappingManager, pendingOpsManager } from "../../lib/optimistic";
 import { bumpEpoch } from "../../lib/state/session-epoch";
 import { CASE_DELETING_NOTICE } from "../../lib/cases/deleting";
+import { caseArchivedNotice } from "../../lib/cases/archive";
 import { DRIVER_READ_ONLY_NOTICE } from "../../lib/cases/driver";
 import { isOptimisticId } from "../../lib/utils/data-integrity";
 import { createLogger } from "../../lib/utils/logger";
@@ -329,14 +330,28 @@ function CopilotPanelContent({
     const realId = isOptimisticId(id) ? idMappingManager.getRealId(id) || id : id;
     return state.deletingCaseIds[realId] === true;
   });
+  // Archived: read-only for everybody, and read in the Dashboard.
+  const archive = activeCase?.archive;
   // Re-reads of a case being deleted belong to this mount.
   useEffect(() => () => useAppStore.getState().stopDeletingRereads(), []);
   const readOnly =
     hostReadOnly ||
     writeDenied ||
     deleting ||
+    Boolean(archive) ||
     (initialCase?.kind === 'existing' && initialCase.readOnly === true);
-  const readOnlyNotice = deleting ? CASE_DELETING_NOTICE : DRIVER_READ_ONLY_NOTICE;
+  const readOnlyNotice = deleting
+    ? CASE_DELETING_NOTICE
+    : archive ? caseArchivedNotice(archive.archived_at) : DRIVER_READ_ONLY_NOTICE;
+  // The case's page in the Dashboard shows the record. In the Dashboard's own
+  // dock that page is the one already open, so going there does nothing: the
+  // host is told the case changed, and reads it again.
+  const openRecord = () => {
+    if (!activeCaseId) return;
+    const id = isOptimisticId(activeCaseId) ? idMappingManager.getRealId(activeCaseId) || activeCaseId : activeCaseId;
+    void navigation.dashboard(`/cases/${id}`);
+    notifyHostCaseChanged(id);
+  };
 
   // --- Data Recovery ---
   //
@@ -404,9 +419,11 @@ function CopilotPanelContent({
     prevCaseSnapshotRef.current = next;
     if (isCaseTransition(prev, next)) {
       reconcileActiveCaseState();
-      if (prev.hydrated && next.id) notifyHostCaseChanged(next.id);
+      // Not of an archived case: its page would replace this panel, and with
+      // it a question just refused. "Open the record" tells the host.
+      if (prev.hydrated && next.id && !activeCase?.archive) notifyHostCaseChanged(next.id);
     }
-  }, [activeCase?.case_id, activeCase?.state, activeCase?.enterprise_id, reconcileActiveCaseState, notifyHostCaseChanged]);
+  }, [activeCase?.case_id, activeCase?.state, activeCase?.enterprise_id, activeCase?.archive, reconcileActiveCaseState, notifyHostCaseChanged]);
 
   // The open case was found gone (#384): the store has closed it and reloaded
   // the list. Say so, and tell the host, whose own read of the case then meets
@@ -615,6 +632,8 @@ function CopilotPanelContent({
             <ContentArea
               readOnly={readOnly}
               readOnlyNotice={readOnlyNotice}
+              onOpenRecord={archive && !deleting ? openRecord : undefined}
+              viewerId={session.user.id}
               activeTab={activeTab}
               activeCaseId={activeCaseId || undefined}
               activeCase={activeCase}

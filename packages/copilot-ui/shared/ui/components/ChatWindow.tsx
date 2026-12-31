@@ -23,10 +23,16 @@ import { ResolutionActionsCard } from "./ResolutionActionsCard";
 import { caseApi } from "../../../lib/api/case-service";
 import { sameRenderedCase } from "../../../lib/cases/rendered-fields";
 import { createLogger } from "../../../lib/utils/logger";
+import { ErrorClassifier } from "../../../lib/errors/classifier";
+import { CaseArchivedError } from "../../../lib/errors/types";
+import { useAppStore } from "../../../lib/state/store";
 import { displayedTurn, investigationTurnFor } from "../../../lib/state/turn-label";
 import type { CaseUIResponse, UserCase } from "../../../types/case";
 
 const log = createLogger('ChatWindow');
+
+const isArchivedRefusal = (error: unknown): boolean =>
+  Boolean(error) && ErrorClassifier.classify(error) instanceof CaseArchivedError;
 
 interface ChatWindowProps {
   // State passed down as props (Single Source of Truth)
@@ -59,6 +65,7 @@ interface ChatWindowProps {
   setActiveCase?: (updater: (prev: UserCase | null) => UserCase | null) => void;  // Status sync with backend
   /** The viewer may read this case, not write it: nothing here submits a turn. */
   readOnly?: boolean;
+  viewerId?: string;
 }
 
 // PERFORMANCE OPTIMIZATION: Memoized component to prevent unnecessary re-renders
@@ -74,7 +81,8 @@ const ChatWindowComponent = function ChatWindow({
   dataBoxBusy = false,
   onDocumentView,
   setActiveCase,
-  readOnly = false
+  readOnly = false,
+  viewerId
 }: ChatWindowProps) {
   // Evidence panel state removed — case header handles evidence display.
 
@@ -83,12 +91,24 @@ const ChatWindowComponent = function ChatWindow({
   // via global QueryClient defaults); concurrent fetches are deduplicated and
   // in-flight requests are aborted when the queryKey changes.
   const queryClient = useQueryClient();
+  // An archived case's content is in its record: nothing here asks for it or
+  // shows what was cached of it. The first open asks before the case row says
+  // so; that refusal is not asked again, and is no error to show.
+  const archived = Boolean(activeCase?.archive);
   const caseUIQuery = useQuery<CaseUIResponse>({
     queryKey: ['caseUI', activeCase?.case_id, sessionId],
     queryFn: ({ signal }) =>
       caseApi.getCaseUI(activeCase!.case_id, signal),
-    enabled: Boolean(activeCase?.case_id && sessionId),
+    enabled: Boolean(activeCase?.case_id && sessionId) && !archived,
+    retry: (failures, error) => failures < 1 && !isArchivedRefusal(error),
   });
+  const refusedAsArchived = isArchivedRefusal(caseUIQuery.error);
+  // Archived while it was open: the refusal is the first word of it. A row not
+  // read yet (no enterprise) is being read already.
+  const openId = activeCase?.enterprise_id && !archived ? activeCase.case_id : null;
+  useEffect(() => {
+    if (refusedAsArchived && openId) void useAppStore.getState().refreshActiveCase(openId);
+  }, [refusedAsArchived, openId]);
   const fullCaseData = caseUIQuery.data ?? null;
   // isLoading (= isPending && isFetching) is true only on the initial fetch
   // with no cached data. Using isFetching here would briefly flash the header
@@ -298,7 +318,12 @@ const ChatWindowComponent = function ChatWindow({
   return (
     <div className={`flex flex-col h-full min-h-0 bg-fm-canvas ${className}`} role="main" aria-label="Chat Interface">
       {/* Case Header — dark themed */}
-      {activeCase && (
+      {activeCase && archived && (
+        <h2 className="flex-shrink-0 px-4 py-3 border-b border-fm-border-strong text-sm font-semibold text-fm-text-primary">
+          {activeCase.title}
+        </h2>
+      )}
+      {activeCase && !archived && !refusedAsArchived && (
         <EnhancedCaseHeader
           caseData={fullCaseData}
           activeCase={activeCase}
@@ -312,10 +337,11 @@ const ChatWindowComponent = function ChatWindow({
       )}
 
       {/* Post-Terminal Actions */}
-      {activeCase && (activeCase.state === 'resolved' || activeCase.state === 'closed') && (
+      {activeCase && !archived && (activeCase.state === 'resolved' || activeCase.state === 'closed') && (
         <ResolutionActionsCard
           activeCase={activeCase}
           caseData={fullCaseData}
+          viewerId={viewerId}
         />
       )}
 
@@ -458,7 +484,7 @@ const ChatWindowComponent = function ChatWindow({
                     />
 
                     {/* Suggestions */}
-                    {item.suggestedActions && item.suggestedActions.length > 0 && (
+                    {!archived && item.suggestedActions && item.suggestedActions.length > 0 && (
                       <div className="mt-2.5 pt-2 border-t border-fm-border/30 space-y-px">
                         {item.suggestedActions.map((action, idx) => (
                           <SuggestionCard
@@ -534,7 +560,7 @@ const ChatWindowComponent = function ChatWindow({
             )}
           </React.Fragment>
         ))}
-        {(!Array.isArray(conversation) || conversation.length === 0) && !loading && (
+        {(!Array.isArray(conversation) || conversation.length === 0) && !loading && !archived && !refusedAsArchived && (
           <div className="h-full flex flex-col items-center justify-center text-center p-6">
             <img src="/icon/square-transparent.svg" alt="FaultMaven" className="w-10 h-10 rounded-lg opacity-50 mb-4" />
             <h2 className="text-base font-semibold text-fm-text-primary mb-2">

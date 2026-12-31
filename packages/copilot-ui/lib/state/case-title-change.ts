@@ -20,7 +20,8 @@
  */
 
 import { ErrorClassifier } from '../errors/classifier';
-import { CaseNotFoundError, CaseTerminalError } from '../errors/types';
+import { CaseArchivedError, CaseArchiveInProgressError, CaseNotFoundError, CaseTerminalError } from '../errors/types';
+import { CASE_ARCHIVE_IN_PROGRESS_TEXT } from '../cases/archive';
 import { DRIVER_READ_ONLY_NOTICE } from '../cases/driver';
 import { isCaseWriteRefusal, type RefusedWriteReading } from './write-refused';
 
@@ -38,17 +39,18 @@ export interface CaseTitleChangeDeps {
   /** `PUT /cases/{id}` — called only when the client is the origin of the change. */
   persistTitle: (caseId: string, title: string) => Promise<void>;
   /**
-   * The write failed. Handed the `CaseTerminalError` itself on a 409
-   * `CASE_TERMINAL`, and a `CaseNotFoundError` for a case its read-back found
-   * gone, so each can be shown as what it is; otherwise an `Error` whose
-   * message says why (the driver notice for a case another account drives, the
-   * server's text for anything else).
+   * The write failed. Handed the classified error for a case that is closed
+   * (`CaseTerminalError`), archived or being archived (`CaseArchivedError`,
+   * `CaseArchiveInProgressError`), or found gone by its read-back
+   * (`CaseNotFoundError`), so each can be shown as what it is; otherwise an
+   * `Error` whose message says why (the driver notice for a case another
+   * account drives, the server's text for anything else).
    */
   onPersistError: (error: unknown) => void;
   /**
    * Read the case row back (`refreshActiveCase`). Called on a 409
-   * `CASE_TERMINAL`: the case is resolved or closed, and the panel should show
-   * it so. A retry of the rename can only meet the same refusal.
+   * `CASE_TERMINAL` or `CASE_ARCHIVED`: the case is closed or archived, and the
+   * panel should show it so. A retry of the rename can only meet the same refusal.
    */
   refreshCase: (caseId: string) => void;
   /**
@@ -102,9 +104,11 @@ export async function applyCaseTitleChange(
       return next;
     });
 
-    if (classified instanceof CaseTerminalError) {
+    if (classified instanceof CaseTerminalError || classified instanceof CaseArchivedError) {
       deps.onPersistError(classified);
       deps.refreshCase(caseId);
+    } else if (classified instanceof CaseArchiveInProgressError) {
+      deps.onPersistError(new CaseArchiveInProgressError(CASE_ARCHIVE_IN_PROGRESS_TEXT, classified));
     } else if (isCaseWriteRefusal(error, classified)) {
       // Gone, or handed to another driver (#384, faultmaven#2806): the row says
       // which, and the toast says what it found.

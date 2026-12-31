@@ -84,6 +84,13 @@ export interface UserCase {
    * carries it (`GET /cases/{id}`); a `CaseSummary` row never does, and gets no key.
    */
   outcome?: components['schemas']['CaseOutcomeView'] | null;
+  /**
+   * Set once the case is archived (contract 19.13.0); null when it is not. No
+   * key from an older server, nor on a list row. See `lib/cases/archive.ts`.
+   */
+  archive?: components['schemas']['CaseArchive'] | null;
+  /** The earliest time a finished case can be archived, from 14 days before it. As `archive`. */
+  archives_at?: string | null;
 }
 
 

@@ -15,6 +15,7 @@ import {
 } from '../../../lib/api';
 import {
   CaseDeleteInProgressError,
+  CaseArchivedError,
   CaseNotFoundError,
   CaseTerminalError,
   CaseVersionConflictError,
@@ -244,10 +245,13 @@ export function useMessageSubmission(onCaseChanged?: (caseId: string) => void) {
           if (
             classified instanceof CaseTerminalError ||
             classified instanceof CaseDeleteInProgressError ||
+            classified instanceof CaseArchivedError ||
             classified instanceof CaseNotFoundError
           ) {
             // The case is resolved or closed (a status change or a file
-            // reclassification), a delete of it is running, or it is gone (a
+            // reclassification), a delete of it is running, it is archived (the
+            // host is not told: the page around the panel would replace it, and
+            // the refused question with it), or it is gone (a
             // 404: deleted elsewhere, #384): resending can only meet the same
             // answer. No failed op (so no Retry in the banner); the bubble says
             // why, and the case row is read back (a closed case then shows
@@ -260,7 +264,8 @@ export function useMessageSubmission(onCaseChanged?: (caseId: string) => void) {
             }
             const why = classified instanceof CaseTerminalError
               ? 'the case is terminal'
-              : classified instanceof CaseDeleteInProgressError ? 'the case is being deleted' : 'the case no longer exists';
+              : classified instanceof CaseDeleteInProgressError ? 'the case is being deleted'
+                : classified instanceof CaseArchivedError ? 'the case is archived' : 'the case no longer exists';
             log.warn(`Turn refused: ${why}`, { caseId });
             pendingOpsManager.remove(aiMessageId);
             setConversations(prev => ({

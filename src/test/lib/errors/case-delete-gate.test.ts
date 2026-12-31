@@ -1,12 +1,13 @@
 /**
- * Contract 14.14.0 (faultmaven#2096): the case-delete gate's three codes map to
+ * Contract 14.14.0 (faultmaven#2096): the case-delete gate's three codes, and
+ * the two of an archived case (19.13.0, faultmaven#3576), map to
  * their own classes on both error shapes, the neighbouring codes keep theirs,
  * and none is auto-retried.
  */
 import { describe, it, expect, vi } from 'vitest';
 import { ErrorClassifier } from '@faultmaven/copilot-ui/lib/errors/classifier';
 import {
-  CaseDeleteInProgressError, CaseDeleteUnavailableError, CaseVersionConflictError, CaseWorkInProgressError, ServerError,
+  CaseArchivedError, CaseArchiveInProgressError, CaseDeleteInProgressError, CaseDeleteUnavailableError, CaseVersionConflictError, CaseWorkInProgressError, ServerError,
 } from '@faultmaven/copilot-ui/lib/errors/types';
 import { createHttpErrorFromResponse } from '@faultmaven/copilot-ui/lib/errors/http-error';
 import { defaultRetryDecision } from '@faultmaven/copilot-ui/lib/utils/resilient-operation';
@@ -38,6 +39,8 @@ describe('ErrorClassifier — the case-delete gate (contract 14.14.0)', () => {
     [409, 'CASE_WORK_IN_PROGRESS', CaseWorkInProgressError],
     [503, 'CASE_DELETE_UNAVAILABLE', CaseDeleteUnavailableError],
     [409, 'CASE_DELETE_IN_PROGRESS', CaseDeleteInProgressError],
+    [409, 'CASE_ARCHIVED', CaseArchivedError],
+    [503, 'CASE_ARCHIVE_IN_PROGRESS', CaseArchiveInProgressError],
   ] as const)('%i %s maps to its own class on both error shapes, never auto-retried', async (status, code, cls) => {
     const classified = ErrorClassifier.classify(enriched(status, code));
     expect(classified).toBeInstanceOf(cls);

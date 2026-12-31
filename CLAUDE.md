@@ -45,6 +45,7 @@ packages/copilot-ui/      @faultmaven/copilot-ui — the panel and everything it
   contract.ts             cross-repo handshake names (import from '/contract' in content scripts)
   turn-label.ts           the turn-label rules, for a host that must not load the entry
   deleting.ts             the deleting notice and re-read schedule, for a host that must not load the entry
+  archive.ts              what an archived case says, and the rule "due", for a host that must not load the entry
   user-text.ts            UserText, how a user's own message renders, for a host that must not load the entry
   mermaid-config.ts       MERMAID_CONFIG, the mermaid site config MermaidDiagram passes; a host's own
                           initializer should pass it too (the Dashboard's switches in fm#2119 Part B)

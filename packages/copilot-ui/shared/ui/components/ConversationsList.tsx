@@ -3,7 +3,7 @@ import { UserCase, getUserCases, SIDEBAR_CASE_LIST_QUERY, deleteCase as deleteCa
 import { ConversationItem } from './ConversationItem';
 import LoadingSpinner from './LoadingSpinner';
 import { extractErrorMessage } from '../../../lib/errors/http-error';
-import { describeWait, CaseDeleteInProgressError, CaseNotFoundError, CaseWorkInProgressError, CaseDeleteUnavailableError } from '../../../lib/errors/types';
+import { describeWait, CaseArchivedError, CaseArchiveInProgressError, CaseDeleteInProgressError, CaseNotFoundError, CaseWorkInProgressError, CaseDeleteUnavailableError } from '../../../lib/errors/types';
 import { ErrorClassifier } from '../../../lib/errors/classifier';
 import {
   sanitizeBackendCases,
@@ -15,6 +15,7 @@ import { idMappingManager } from '../../../lib/optimistic';
 import { selectCaseTitle } from '../../../lib/state/case-title';
 import { createLogger } from '../../../lib/utils/logger';
 import { CASE_DELETING_NOTICE } from '../../../lib/cases/deleting';
+import { CASE_ARCHIVED_TEXT, CASE_ARCHIVE_IN_PROGRESS_TEXT } from '../../../lib/cases/archive';
 import { DRIVER_READ_ONLY_NOTICE, isCreatedBy } from '../../../lib/cases/driver';
 import { reloadDrivenCaseList } from '../../../lib/state/case-list-reload';
 import { getEpoch } from '../../../lib/state/session-epoch';
@@ -290,6 +291,15 @@ export function ConversationsList({
         void useAppStore.getState().refreshActiveCase(resolvedCaseId);
         void reloadDrivenCaseList(epoch);
         setTitleGenStatus({ message: CASE_DELETING_NOTICE, type: 'info' });
+        return;
+      }
+
+      // Archived: the read-back takes it out of the list, and shows the open
+      // one as archived. Being archived: nothing was written.
+      if (refusal instanceof CaseArchivedError || refusal instanceof CaseArchiveInProgressError) {
+        const archived = refusal instanceof CaseArchivedError;
+        if (archived && epoch === getEpoch()) void useAppStore.getState().refreshActiveCase(resolvedCaseId);
+        setTitleGenStatus({ message: archived ? CASE_ARCHIVED_TEXT : CASE_ARCHIVE_IN_PROGRESS_TEXT, type: 'info' });
         return;
       }
 

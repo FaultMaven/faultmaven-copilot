@@ -11,6 +11,7 @@ import { OptimisticConversationItem, PendingOperation } from '../../../lib/optim
 import { UserCase, TurnIntent, QuerySource } from '../../../lib/api';
 import { createLogger } from '../../../lib/utils/logger';
 import { DRIVER_READ_ONLY_NOTICE } from '../../../lib/cases/driver';
+import { OPEN_RECORD_LABEL } from '../../../lib/cases/archive';
 
 const log = createLogger('ChatInterface');
 
@@ -41,6 +42,10 @@ interface ChatInterfaceProps {
   readOnly?: boolean;
   /** What stands where the composer would be when `readOnly`: why it is read-only. */
   readOnlyNotice?: string;
+  /** Opens the record of an archived case; absent when the notice is another. */
+  onOpenRecord?: () => void;
+  /** Who is looking: the date a case will be archived tells its driver more. */
+  viewerId?: string;
   setActiveCase?: (updater: (prev: UserCase | null) => UserCase | null) => void;
 }
 
@@ -62,6 +67,8 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
   hasUnsavedNewChat,
   readOnly,
   readOnlyNotice = DRIVER_READ_ONLY_NOTICE,
+  onOpenRecord,
+  viewerId,
   setActiveCase
 }) => {
   const currentMessages = activeCaseId ? conversations[activeCaseId] || [] : [];
@@ -160,6 +167,7 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
           onDocumentView={onDocumentView}
           setActiveCase={setActiveCase}
           readOnly={readOnly}
+          viewerId={viewerId}
         />
       </div>
 
@@ -173,11 +181,19 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
           className="flex-shrink-0 px-4 py-3 border-t border-fm-border bg-fm-surface text-xs text-fm-text-tertiary"
         >
           {readOnlyNotice}
+          {onOpenRecord && (
+            <button type="button" onClick={onOpenRecord} className="ml-1 text-fm-accent hover:underline">
+              {OPEN_RECORD_LABEL}
+            </button>
+          )}
         </div>
       )}
-      {!readOnly && (
+      {/* A case can turn out archived while something is typed for it: the
+          composer then stays only to show that text, never to send it. */}
+      {(!readOnly || activeCase?.archive) && (
       <UnifiedInputBar
         ref={composerRef}
+        unsentOnly={readOnly}
         onBusyChange={setComposerBusy}
         // What is typed or staged belongs to this case (#339).
         caseId={activeCaseId ?? null}

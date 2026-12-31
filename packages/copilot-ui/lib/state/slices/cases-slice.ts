@@ -210,6 +210,24 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
     schedule(null); // holds the case's slot synchronously: no second chain
   };
 
+  /**
+   * A case opened and read as archived: its messages are no longer kept, and
+   * it is not the case to open next time. It stays open, showing the notice.
+   * Rows the server never took stay: a question refused with 409
+   * `CASE_ARCHIVED` is in no record. `settled` are the open's own writes of
+   * both, which must not land after this.
+   */
+  const forgetArchived = async (caseId: string, epoch: number, settled: Promise<unknown>[]): Promise<void> => {
+    await Promise.allSettled(settled);
+    if (epoch !== getEpoch()) return;
+    set((state) => {
+      const { [caseId]: held, ...conversations } = state.conversations;
+      const unsent = (held ?? []).filter((item) => !isCommittedMessage(item));
+      return { conversations: unsent.length > 0 ? { ...conversations, [caseId]: unsent } : conversations };
+    });
+    if (get().activeCaseId === caseId) await ownedStorage.remove(['faultmaven_current_case']);
+  };
+
   return {
     activeCaseId: null,
     activeCase: null,
@@ -302,7 +320,7 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
       // The one place a case is opened. The user may use the very case the new
       // chat's create made, and a later new chat must not be given it.
       endNewChatUnlessItClaimed(caseId);
-      get().setActiveCaseId(caseId);
+      const pointerStored = get().setActiveCaseId(caseId);
       set({ hasUnsavedNewChat: false, activeTab: 'copilot' });
 
       const caseMessages = get().conversations[caseId] || [];
@@ -324,6 +342,7 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
           updated_at: new Date().toISOString(),
           owner_id: same?.owner_id ?? '',
           driver_id: same?.driver_id,
+          archive: same?.archive,
           // Locally minted, so it names no tenant yet: `refreshActiveCase`
           // below replaces the whole row with the server's, which does.
           enterprise_id: '',
@@ -337,9 +356,17 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
       // Hydrate the placeholder from the backend case row — this restores
       // state/closure_reason/closed_at on reopening a terminal case (the
       // ChatWindow /ui sync copies only `state`).
-      void get().refreshActiveCase(caseId);
+      const row = get().refreshActiveCase(caseId);
 
-      void get().fetchConversationDelta(caseId);
+      // Both at once, so a live case opens in one round trip; an archived one
+      // refuses the messages, which is only logged. Known to be archived, its
+      // messages are asked for only if it reads live again (an undo).
+      const messages = same?.archive
+        ? row.then((read) => (read && !read.archive ? get().fetchConversationDelta(caseId) : false))
+        : get().fetchConversationDelta(caseId);
+      void row.then((read) => {
+        if (read?.archive) void forgetArchived(caseId, getEpoch(), [pointerStored, messages]);
+      });
     },
 
     fetchConversationDelta: (caseId, options = {}) => {
@@ -618,6 +645,14 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
           return { deletingCaseIds: next };
         });
         if (deleting && isOpen(caseId, resolvedCaseId)) watchDeleting(resolvedCaseId, epoch);
+
+        // Newly read as archived: it is in no list any more. Where the row also
+        // changes the open case's state, the panel's transition effect reloads
+        // the list (`reconcileActiveCaseState`), as for a turn.
+        const held = isOpen(caseId, resolvedCaseId) ? get().activeCase : null;
+        if (row.archive && !held?.archive && (!held || held.state === row.state)) {
+          void reloadDrivenCaseList(epoch);
+        }
 
         set((state) => {
           const current = state.activeCase;
