@@ -35,6 +35,16 @@ describe('AssuranceChip', () => {
     expect(screen.getByText('Unvalidated')).toBeInTheDocument();
   });
 
+  it('labels a cause whose record holds no grade', () => {
+    render(<AssuranceChip grade="unrecorded" />);
+    expect(screen.getByText('Not graded')).toBeInTheDocument();
+  });
+
+  it('labels a grade this version does not know, never as if confirmed', () => {
+    render(<AssuranceChip grade="bogus" />);
+    expect(screen.getByText('Unknown grade')).toBeInTheDocument();
+  });
+
   it('adds a caution marker when the conclusion over-claims', () => {
     render(<AssuranceChip grade="mechanistic" overclaim />);
     expect(screen.getByLabelText('over-claim caution')).toBeInTheDocument();
@@ -49,14 +59,15 @@ describe('AssuranceChip', () => {
 describe('hasAssuranceLabel', () => {
   // Lets a caller skip a wrapper element when the chip would render nothing
   // (avoids the empty spacer paragraph in ResolutionActionsCard).
-  it('is true only for the held-back grades that render a chip', () => {
+  it('is true for every grade but confirmed', () => {
     expect(hasAssuranceLabel('mechanistic')).toBe(true);
     expect(hasAssuranceLabel('no_root')).toBe(true);
+    expect(hasAssuranceLabel('unrecorded')).toBe(true);
+    expect(hasAssuranceLabel('bogus')).toBe(true);
   });
 
-  it('is false for confirmed, unknown, and empty grades', () => {
+  it('is false for confirmed and empty grades', () => {
     expect(hasAssuranceLabel('confirmed')).toBe(false);
-    expect(hasAssuranceLabel('bogus')).toBe(false);
     expect(hasAssuranceLabel(null)).toBe(false);
     expect(hasAssuranceLabel(undefined)).toBe(false);
   });

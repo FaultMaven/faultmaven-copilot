@@ -3,6 +3,7 @@ import {
   CheckCircleIcon,
   LockClosedIcon,
   AssuranceChip,
+  causeGrade,
   hasAssuranceLabel,
   formatDuration,
 } from './case-header/shared';
@@ -25,7 +26,7 @@ const ResolutionActionsCardComponent: React.FC<ResolutionActionsCardProps> = ({
 
   const resolvedData = caseData && caseData.state === 'resolved' ? caseData : null;
   const rootCauseDescription = resolvedData?.root_cause?.description ?? null;
-  const causeAssurance = resolvedData?.root_cause?.cause_assurance ?? null;
+  const causeAssurance = causeGrade(resolvedData?.root_cause);
   const causeOverclaim = resolvedData?.root_cause?.cause_overclaim ?? null;
   const totalDurationMinutes = resolvedData?.resolution_summary?.total_duration_minutes ?? null;
   // How many turns the investigation took — the INVESTIGATION count, not the
