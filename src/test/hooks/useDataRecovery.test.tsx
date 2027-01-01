@@ -41,6 +41,7 @@ vi.mock('@faultmaven/copilot-ui/lib/state/store', () => ({
     setState: (...a: any[]) => setState(...a),
     getState: () => ({ handleCaseSelect })
   },
+  hydrateStore: (...a: any[]) => setState(...a),
   PERSISTED_STATE_KEYS: ['conversationTitles', 'titleSources', 'conversations', 'pinnedCases'],
   CONVERSATION_CACHE_VERSION: 2,
   CONVERSATION_CACHE_VERSION_KEY: 'conversationCacheVersion'
@@ -76,6 +77,7 @@ const host: WiredHost = {
     signOut: null,
     onUnauthorized: () => 'ended' as const,
     subscribeAuthState: () => () => {},
+    signedInUser: async () => null,
   },
 };
 const wrapper = hostWrapper(host);

@@ -1,14 +1,13 @@
 import { StateCreator } from 'zustand';
 import { createLogger } from '../../../lib/utils/logger';
-import { bumpEpoch, clearSessionEnding, markSessionEnding } from '../session-epoch';
-import { PersistenceManager } from '../../utils/persistence-manager';
-import { clearPersistedSession } from '../../api/session-core';
-import { captureStore, purgeOwnedStorage, withStore } from '../../owned-storage';
+import { bumpEpoch, clearSessionEnding, isSessionEnding, markSessionEnding } from '../session-epoch';
+import { captureStore, DATA_OWNER_KEY, exclusively, writeOnlyFor, writingFor } from '../../owned-storage';
+import { claimOwnedStorage, removeStoredData } from '../../stored-data';
 import { caseCacheManager } from '../../cache/case-cache';
 import { clientSessionManager } from '../../session/client-session-manager';
 import { idMappingManager, pendingOpsManager } from '../../optimistic';
 import type { StoreState } from '../store';
-import type { HostUser } from '../../../shared/host';
+import type { HostSession, HostUser } from '../../../shared/host';
 
 const log = createLogger('AuthSlice');
 
@@ -53,10 +52,13 @@ export interface AuthSlice {
    */
   setSignedInUser: (user: HostUser | null) => void;
   /**
-   * The user whose panel is being mounted. Never reloads, and the same user changes
-   * nothing. While another's data is being removed, returns that: ask again after it.
+   * The session whose panel is being mounted. Never reloads. A session new to the page
+   * first claims the stored data for its user, also for the user the store holds
+   * already: another tab may have changed whose it is. Returns that claim: ask again
+   * after it. It rejects when what another account left could not be removed, and with
+   * `SignedInElsewhereError` when the host has somebody else signed in, or nobody.
    */
-  recordSignedInUser: (user: HostUser) => Promise<void> | null;
+  recordSignedInUser: (session: Pick<HostSession, 'user' | 'signedInUser'>) => Promise<void> | null;
   /**
    * The identity CHANGED somewhere else. Fences the session on a sign-out and
    * reloads on an identity switch; see `shouldReloadOnAuthChange`.
@@ -70,8 +72,10 @@ export interface AuthSlice {
 }
 
 export const createAuthSlice: StateCreator<StoreState, [], [], AuthSlice> = (set, get) => {
-  /** The removal of a signed-out user's stored data, while it runs. */
-  let purging: Promise<void> | null = null;
+  /** The sessions whose user the stored data was claimed for, since somebody last left. */
+  let claimed = new WeakSet<object>();
+  /** The claim the epoch last moved for: two panels can share one. */
+  let fencedFor: Promise<boolean> | null = null;
 
   /**
    * The session is over. Leave nothing of it behind.
@@ -98,6 +102,9 @@ export const createAuthSlice: StateCreator<StoreState, [], [], AuthSlice> = (set
     //
     //    The host is fixing its ordering. This does not depend on it.
     const store = captureStore();
+    // Who is leaving, before the state forgets it. A host can say it twice.
+    const leaving = get().currentUser?.id ?? writingFor();
+    claimed = new WeakSet();
 
     // 1. Fence FIRST, synchronously, before anything awaits: an in-flight writer
     //    whose continuation is already queued sees the moved epoch and skips its
@@ -120,6 +127,10 @@ export const createAuthSlice: StateCreator<StoreState, [], [], AuthSlice> = (set
     //    into the next one.
     idMappingManager.clear();
     pendingOpsManager.clear();
+    // Whoever owns the store by now: what these remove from it is step 4's.
+    const memoryOnly = { remove: async () => {} };
+    void get().clearSession(memoryOnly);
+    void clientSessionManager.clearClientId(memoryOnly);
     set({
       currentUser: null,
       conversations: {},
@@ -132,12 +143,14 @@ export const createAuthSlice: StateCreator<StoreState, [], [], AuthSlice> = (set
       archivedCaseIds: {},
       activeCaseId: null,
       activeCase: null,
+      goneCaseNotice: null,
       hasUnsavedNewChat: true,
+      viewingDocument: null,
+      isDocumentModalOpen: false,
+      sidebarCollapsed: false,
     });
 
-    // 4. Persisted, and the heartbeat with it. Each step in its own catch: a
-    //    throw in one must not skip the others, which is how a failed backend
-    //    call used to leave a full set of local residue behind.
+    // 4. Persisted.
     if (!store) {
       // Nothing to purge THROUGH. Said once, at error level, rather than four
       // times from four failing steps: the in-memory teardown above has
@@ -150,55 +163,17 @@ export const createAuthSlice: StateCreator<StoreState, [], [], AuthSlice> = (set
       return;
     }
 
-    const purge = withStore(store, async () => {
-      try {
-        // Stops the keep-alive interval as well as clearing the session keys.
-        await get().clearSession();
-      } catch (error) {
-        log.warn('Session teardown failed during sign-out; continuing the purge', error);
+    void exclusively(async () => {
+      // Another tab may have signed somebody in since: what is stored is theirs then.
+      // An owner that cannot be read is taken for the one who leaves.
+      const owner = await store.get([DATA_OWNER_KEY]).then((held) => held[DATA_OWNER_KEY], () => undefined);
+      if (owner && leaving && owner !== leaving) {
+        log.info('Signed out: the stored data is another account\'s by now, and stays');
+        return;
       }
-      try {
-        // No `preservePinnedCases`: pins are case ids belonging to the user who
-        // just left, so they go with the rest. This is what the extension's
-        // identity-change purge does.
-        await PersistenceManager.clearAllPersistenceData();
-      } catch (error) {
-        log.warn('Persistence purge failed during sign-out', error);
-      }
-      try {
-        // Belt and braces on the session keys: `clearSession` above clears them
-        // too, and a throw before it got there is the case this covers.
-        await clearPersistedSession({ includeClientId: true });
-      } catch (error) {
-        log.warn('Session-key clear failed during sign-out', error);
-      }
-      try {
-        // A DIFFERENT key from the `clientId` above: this is the one
-        // ClientSessionManager owns and PRESENTS to resume a session. Left
-        // behind, the next user's first `/sessions` POST offers the previous
-        // user's client id and resumes their session.
-        await clientSessionManager.clearClientId();
-      } catch (error) {
-        log.warn('Client-id clear failed during sign-out', error);
-      }
-      try {
-        // The sweep, and the only step that cannot go stale: everything the
-        // package has ever written to the host store, whether or not anyone
-        // remembered to name it above. The named steps stay because they do
-        // more than delete keys — stop the heartbeat, reset the in-memory
-        // singletons — but the STORAGE half of the purge is this one.
-        //
-        // It reaches only what the PACKAGE wrote. The extension's own keys —
-        // its endpoint configuration, its onboarding flag — are written by the
-        // host through `getHostStore()` and are not the package's to remove.
-        const removed = await purgeOwnedStorage();
-        log.debug('Purged the keys the package owns', { count: removed.length });
-      } catch (error) {
-        log.warn('Owned-storage purge failed during sign-out', error);
-      }
+      await removeStoredData(store);
       log.info('Signed out: persisted state and in-memory state cleared');
-    }).finally(() => { if (purging === purge) purging = null; });
-    purging = purge;
+    }).catch((error) => log.warn('Could not remove everything stored at the sign-out', error));
   };
 
   return {
@@ -216,12 +191,25 @@ export const createAuthSlice: StateCreator<StoreState, [], [], AuthSlice> = (set
       set({ currentUser: user });
     },
 
-    recordSignedInUser: (user) => {
+    recordSignedInUser: (session) => {
+      const { user } = session;
       const prior = get().currentUser;
-      if (prior?.id === user.id) return null;
-      if (prior) signOutLocally();
-      if (purging) return purging;
-      get().setSignedInUser(user);
+      if (prior && prior.id !== user.id) signOutLocally();
+      if (!claimed.has(session)) {
+        // From here on, not from the claim's end: what this page asks to write
+        // meanwhile waits for the claim, and is dropped if it fails. Not on a page
+        // that is about to reload for this user: its memory is still the former one's.
+        if (prior?.id !== user.id || !isSessionEnding()) writeOnlyFor(user.id);
+        const claim = claimOwnedStorage(user.id, () => session.signedInUser());
+        const round = claimed; // Another once somebody left: then this is claimed again.
+        return claim.then((removed) => {
+          round.add(session);
+          // What the session before left in flight is not this one's.
+          if (removed && fencedFor !== claim) bumpEpoch();
+          fencedFor = claim;
+        });
+      }
+      if (prior?.id !== user.id) get().setSignedInUser(user);
       return null;
     },
 
@@ -232,8 +220,8 @@ export const createAuthSlice: StateCreator<StoreState, [], [], AuthSlice> = (set
         return;
       }
 
+      // Said twice, the second changes nothing: a reload the first began stays begun.
       const priorUser = get().currentUser;
-      clearSessionEnding();
       set({ currentUser: user });
 
       if (shouldReloadOnAuthChange(priorUser, user) && typeof window !== 'undefined') {

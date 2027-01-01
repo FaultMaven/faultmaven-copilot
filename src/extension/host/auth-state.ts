@@ -13,7 +13,8 @@
  */
 import { EventBus, isSignedInBroadcast, type AuthStateChangedEvent } from '../messaging';
 import { extensionStore } from './extension-store';
-import { AUTH_STATE_KEY, DATA_OWNER_KEY } from '../auth/storage-keys';
+import { AUTH_STATE_KEY } from '../auth/storage-keys';
+import { DATA_OWNER_KEY } from '@faultmaven/copilot-ui/lib/owned-storage';
 import type { HostUser } from '@faultmaven/copilot-ui/shared/host';
 
 // `AUTH_STATE_KEY` is imported rather than spelled here: the same string is an
@@ -46,6 +47,7 @@ export function subscribeExtensionAuthState(
   // DATA OWNER becomes the session's user — written after the previous user's
   // data is purged — never on the session row alone, which lands first:
   // re-scoping then would hydrate the previous user's residue under the new one.
+  // While that data is being removed the owner is nobody (`NO_OWNER`, falsy).
   let unsubscribed = false;
   const reportCompletedSignIn = () => {
     void readCompletedSignIn().then((user) => {
@@ -73,6 +75,12 @@ export function subscribeExtensionAuthState(
   };
 }
 
+/** The stored session row's user, complete sign-in or not: the row lands before its sign-in's own claim. */
+export async function readSignedInUser(): Promise<BroadcastUser | null> {
+  const row = (await extensionStore.get([AUTH_STATE_KEY]))[AUTH_STATE_KEY] as { user?: BroadcastUser } | undefined;
+  return row?.user ?? null;
+}
+
 /**
  * The user whose sign-in is COMPLETE in storage, or `null`.
  *
@@ -88,7 +96,7 @@ export async function readCompletedSignIn(): Promise<BroadcastUser | null> {
     const row = stored[AUTH_STATE_KEY] as { user?: BroadcastUser } | undefined;
     const owner = stored[DATA_OWNER_KEY];
     const userId = row?.user?.user_id;
-    return typeof userId === 'string' && userId === owner ? (row?.user ?? null) : null;
+    return typeof userId === 'string' && userId && userId === owner ? (row?.user ?? null) : null;
   } catch {
     return null;
   }

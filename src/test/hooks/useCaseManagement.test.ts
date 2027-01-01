@@ -11,7 +11,7 @@ vi.mock('wxt/browser', () => ({
   browser: {
     storage: {
       local: {
-        get: vi.fn(),
+        get: vi.fn(async () => ({})),
         set: vi.fn(),
         remove: vi.fn()
       }

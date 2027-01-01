@@ -13,7 +13,7 @@ import { createCase } from '@faultmaven/copilot-ui/lib/api';
 import type { UserCase } from '@faultmaven/copilot-ui/types/case';
 import { useAppStore } from '@faultmaven/copilot-ui/lib/state/store';
 import { clearSessionEnding } from '@faultmaven/copilot-ui/lib/state/session-epoch';
-import { OWNED_KEYS_INDEX_KEY, resetOwnedStorageIndex } from '@faultmaven/copilot-ui/lib/owned-storage';
+import { OWNED_KEYS_INDEX_KEY, forgetClaim } from '@faultmaven/copilot-ui/lib/owned-storage';
 import { authManager } from '../../../extension/auth/auth-manager';
 
 vi.mock('@faultmaven/copilot-ui/lib/utils/logger', () => ({
@@ -114,7 +114,7 @@ let s: ReturnType<typeof holdableStore>;
 beforeEach(async () => {
   vi.clearAllMocks();
   vi.restoreAllMocks();
-  resetOwnedStorageIndex();
+  forgetClaim();
   s = holdableStore();
   setHostStore(s.store);
   setApiTransport({

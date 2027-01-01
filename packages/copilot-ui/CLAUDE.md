@@ -617,8 +617,44 @@ close, reports); delete is the creator's.
   failed; after 5 s the message goes and the list's error, if any, stays.
 - **Who is looking** is `currentUser` in the store, in every host: the panel
   records its `session.user` as it mounts (`recordSignedInUser`), renders nothing
-  until another user's data is purged, and never records a session its host
+  until the stored data is that user's, and never records a session its host
   reported ended. It does not reload.
+- **Whose the stored data is** stands beside it: `DATA_OWNER_KEY`
+  (`lib/owned-storage.ts`), the one definition, outside the key index, so a
+  sign-out leaves it. `claimOwnedStorage(userId)` (`lib/stored-data.ts`) runs
+  before the first read, for every session object a page is given, also when the
+  store already holds that user (another tab may have changed the owner). It first
+  asks the host who is signed in (`session.signedInUser()`), at the mount and at
+  every retry: for anybody else it claims nothing, and the panel does what it does
+  when `subscribeAuthState`, which it listens to before it claims, says so. Same
+  owner: nothing is removed, and no write the store refuses keeps the panel from
+  opening. Another, or none recorded: the owner becomes nobody (`NO_OWNER`),
+  everything is removed by `removeStoredData`, which sign-out uses too, and read
+  back as gone, and the new owner is written last. If that fails the panel shows
+  *Try again*; it never mounts over data it could not remove.
+  - From its claim on, a page writes through `ownedStorage` only while the stored
+    owner is its own; a refused write is dropped. Sign-out's removal leaves the
+    store alone when the owner is another account by then; what the page holds in
+    memory is reset by every sign-out, whoever owns the store. A new field of the
+    store that holds something of an account is reset in `signOutLocally` (a test
+    lists the fields that stay). A context that never claims (the background
+    worker, the options page) writes unchecked by owner, but under the same lock:
+    the key index is read again for every write, never from a copy. Code that runs
+    before the claim names its account (`ownedStorage.set(items, userId)`).
+  - Claim, fenced write and removal take one Web Lock (`exclusively`). It is the
+    innermost: **nothing inside it takes a lock or calls `ownedStorage`**, which
+    would wait for the lock its caller holds. Use the store you were given.
+  - A closing page cannot wait for a lock. It leaves its unsaved change in one
+    `set` call, with its owner and its mark (`UNLOAD_RECORD_KEY`). Only a claim
+    reads it: applied if it is the claimer's and later than `LAST_SAVE_KEY`, the
+    mark every save stores with its data, and removed either way; one the store
+    refuses waits for the next claim. Never hydrate from it, and hydrate through
+    `hydrateStore`, which is no change to save. The page may live on
+    (`beforeunload` is not the end), so its save stays scheduled.
+  - A host says a sign-out with `accountSignedOut(userId)` (`index.ts`): with no
+    panel mounted nobody hears `subscribeAuthState`.
+  - State in memory that outlives a session goes by the session epoch, as
+    `inFlightDeltaFetches` does.
 - **Read-only open case** (`lib/cases/driver.ts`): the extension host's
   `useActiveCaseDrivenByOther` (`src/extension/useActiveCaseDriver.ts`)
   passes `readOnly={isDrivenByOther(activeCase, currentUser.id)}`; unknown (a

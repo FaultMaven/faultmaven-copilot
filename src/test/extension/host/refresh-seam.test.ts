@@ -103,6 +103,7 @@ function extensionSession(): HostSession {
     accessToken: () => readSessionAccessToken('u1'),
     signOut: async () => {},
     subscribeAuthState: () => () => {},
+    async signedInUser() { return this.user; },
     onUnauthorized: () => endSessionOnRejectedCredential(null, null),
   };
 }

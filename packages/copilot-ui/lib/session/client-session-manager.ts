@@ -7,6 +7,8 @@ import { fetchWithTimeout } from '../utils/fetch-timeout';
 import { errorBodyText } from '../errors/error-body';
 import { AuthenticationError, CredentialUnavailableError } from '../errors/types';
 import { handleAuthError } from '../api/auth-verdict';
+import { getEpoch } from '../state/session-epoch';
+import type { HostStore } from '../../shared/host';
 
 const log = createLogger('ClientSessionManager');
 
@@ -72,12 +74,15 @@ export class ClientSessionManager {
    */
   async getOrCreateClientId(): Promise<string> {
     if (!this.clientId) {
+      const epoch = getEpoch();
       // Try to get from storage first
       // No non-extension fallback any more: answering storage in whatever
       // environment this runs in is exactly what the host store is for, and a
       // localStorage branch here was a second storage path by another name.
       const stored = (await ownedStorage.get([ClientSessionManager.CLIENT_ID_KEY])) as
         Record<string, string | undefined>;
+      // Read for a session that has ended since: not the next one's to send.
+      if (epoch !== getEpoch()) return stored[ClientSessionManager.CLIENT_ID_KEY] ?? crypto.randomUUID();
       this.clientId = stored[ClientSessionManager.CLIENT_ID_KEY] ?? null;
 
       if (!this.clientId) {
@@ -226,10 +231,10 @@ export class ClientSessionManager {
    * Note: This is primarily used internally for session expiration recovery.
    * UI no longer exposes manual session forcing to users.
    */
-  async clearClientId(): Promise<void> {
+  async clearClientId(store: Pick<HostStore, 'remove'> = ownedStorage): Promise<void> {
     this.clientId = null;
 
-    await ownedStorage.remove([ClientSessionManager.CLIENT_ID_KEY]);
+    await store.remove([ClientSessionManager.CLIENT_ID_KEY]);
     
     log.info('Client ID cleared - next session will be new');
   }

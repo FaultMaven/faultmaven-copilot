@@ -24,6 +24,9 @@
  * The index is written BEFORE the data it describes. Over-approximating is
  * harmless — removing a key that was never written is a no-op — while the
  * other order leaves a written key unregistered if the index write fails.
+ *
+ * WHOSE it is stands beside it, under `DATA_OWNER_KEY`: a panel's page claims the store for
+ * its account before it reads anything (`lib/stored-data.ts`), and writes only as its owner.
  */
 import type { HostStore, StoredValue } from '../shared/host';
 import { getHostStore } from './host-store';
@@ -34,38 +37,66 @@ const log = createLogger('OwnedStorage');
 /** Where the package records the keys it has written. Owned, and purged too. */
 export const OWNED_KEYS_INDEX_KEY = 'faultmaven_owned_keys';
 
-let index: Promise<Set<string>> | null = null;
-
 /**
- * The store a teardown is running against, for as long as it runs.
- *
- * A host may unmount the panel and clear its store on the SAME event that tells
- * the panel nobody is signed in — the Dashboard's shell does — and a purge that
- * re-resolves the store on every call then finds it gone halfway through: four
- * `No HostStore installed` throws and eight keys left behind, because the
- * awaits between the steps are exactly where the host's cleanup runs.
- *
- * So a purge captures the store once, synchronously, and every step runs
- * against THAT one. This is the pin: it is ambient for the duration, which is
- * deliberate — a write racing a sign-out belongs to the session being torn
- * down, not to whatever the host installs next.
+ * Which account the stored data belongs to. Written past the index: a sign-out
+ * leaves it, so that it still says whose anything left behind would be.
  */
-let pinnedStore: HostStore | null = null;
+export const DATA_OWNER_KEY = 'faultmaven_data_owner_id';
+/** The owner while a claim removes another account's data: no account's id, and falsy. */
+export const NO_OWNER = '';
 
-/** The store package code writes through right now. */
-function activeStore(): HostStore {
-  return pinnedStore ?? getHostStore();
+/** What a closing page had not stored yet: an `UnloadRecord`. Read by a claim alone. */
+export const UNLOAD_RECORD_KEY = 'faultmaven_unload_record';
+
+/** One save of the store: the keys it writes, and those it removes because they are empty. */
+export interface StoredChange {
+  set: Record<string, StoredValue>;
+  remove: string[];
+}
+export type UnloadRecord = StoredChange & { owner: string; mark: ChangeMark };
+
+/** Which change of the panel's state a save or a record holds: its page's `n`th, made `at`. */
+export type ChangeMark = { page: string; n: number; at: number };
+/** The mark of the change last saved, `at` the time it was STORED. In the same `set` as its data. */
+export const LAST_SAVE_KEY = 'faultmaven_last_save';
+
+/** Whether a change was made after what `saved` marks: in the page that saved it, or since it was stored. */
+export function isLater(change: ChangeMark, saved: unknown): boolean {
+  const last = saved as ChangeMark | undefined;
+  return !last || (last.page === change.page ? change.n > last.n : change.at > last.at);
 }
 
+/** The account this page writes for, once it has claimed; `null` in a context that never does. */
+let account: string | null = null;
+
+export function writeOnlyFor(userId: string): void {
+  account = userId;
+}
+
+export function writingFor(): string | null {
+  return account;
+}
+
+const STORAGE_LOCK = 'faultmaven-owned-storage';
+let tail: Promise<unknown> = Promise.resolve();
+
 /**
- * Run `body` with every package storage call bound to `store`, whatever the
- * host does to its own installation meanwhile.
+ * Run `work` alone among the claims, removals and fenced writes of every context
+ * of this origin; of this page only, where there are no Web Locks.
  *
- * One door in and one door out: because no package module may call
- * `getHostStore()` directly (there is a test), pinning it here pins every
- * clear in the sign-out path — the persistence purge, the session keys, the
- * client id — without any of them having to take a store argument.
+ * The INNERMOST lock, under the session lock (`session-core.ts`) and the extension's:
+ * nothing inside it takes any lock. So `work` uses the store it was given and never
+ * `ownedStorage`, which would wait for the lock `work` holds.
  */
+export function exclusively<T>(work: () => Promise<T>): Promise<T> {
+  if (typeof navigator !== 'undefined' && navigator.locks) {
+    return navigator.locks.request(STORAGE_LOCK, { mode: 'exclusive' }, work) as Promise<T>;
+  }
+  const run = tail.then(work);
+  tail = run.catch(() => undefined);
+  return run;
+}
+
 /**
  * The installed store, or `null` if there is none.
  *
@@ -84,89 +115,106 @@ export function captureStore(): HostStore | null {
   }
 }
 
-export async function withStore<T>(store: HostStore, body: () => Promise<T>): Promise<T> {
-  const previous = pinnedStore;
-  pinnedStore = store;
-  try {
-    return await body();
-  } finally {
-    pinnedStore = previous;
-  }
+/**
+ * Record `keys` as the package's, under the lock and from the index as it is stored: a
+ * key that another page registered and a stale copy dropped is one no removal reaches.
+ */
+export async function registerIn(store: HostStore, keys: string[]): Promise<void> {
+  const known = await storedIndex(store);
+  const all = new Set([...known, ...keys]);
+  if (all.size > known.length) await store.set({ [OWNED_KEYS_INDEX_KEY]: [...all] });
+}
+
+async function storedIndex(store: Pick<HostStore, 'get'>): Promise<string[]> {
+  const recorded = (await store.get([OWNED_KEYS_INDEX_KEY]))[OWNED_KEYS_INDEX_KEY];
+  return Array.isArray(recorded) ? recorded.filter((key) => typeof key === 'string') : [];
 }
 
 /**
- * The keys this package has written, from the store rather than from memory:
- * a page that reloads and then signs out without writing anything must still
- * purge what the page before it wrote.
+ * A change of the store, under the lock. Dropped where `writer` is an account and not
+ * the stored owner: the data is another's by now.
  */
-function loadIndex(): Promise<Set<string>> {
-  if (!index) {
-    index = (async () => {
-      const known = new Set<string>();
-      try {
-        const stored = await activeStore().get([OWNED_KEYS_INDEX_KEY]);
-        const recorded = stored[OWNED_KEYS_INDEX_KEY];
-        if (Array.isArray(recorded)) {
-          for (const key of recorded) if (typeof key === 'string') known.add(key);
-        }
-      } catch (error) {
-        // A store that cannot be read cannot tell us what it holds. The keys
-        // this page writes are still registered below.
-        log.warn('Could not read the owned-key index; starting from this page', error);
-      }
-      return known;
-    })();
-  }
-  return index;
-}
-
-async function register(keys: string[]): Promise<void> {
-  const known = await loadIndex();
-  const fresh = keys.filter((key) => key !== OWNED_KEYS_INDEX_KEY && !known.has(key));
-  if (fresh.length === 0) return;
-  for (const key of fresh) known.add(key);
-  await activeStore().set({ [OWNED_KEYS_INDEX_KEY]: [...known] });
+async function changeStore(writer: string | null, keys: string[], change: (store: HostStore) => Promise<void>): Promise<void> {
+  const store = getHostStore();
+  await exclusively(async () => {
+    const owner = writer === null ? null : (await store.get([DATA_OWNER_KEY]))[DATA_OWNER_KEY];
+    if (owner === writer) return change(store);
+    log.warn('Dropped a change: the stored data is no longer this account\'s', { keys });
+  });
 }
 
 /**
  * The store, for package code. Same interface as `HostStore`, minus the
  * subscription (a subscriber is not a writer): `set` records what it writes.
+ * `writer`: the account the change is for, as it stands when ASKED. Before this page has
+ * claimed that is nobody, and unchecked; code that runs then can name it.
  */
 export const ownedStorage = {
-  get(keys: string[]): Promise<Record<string, StoredValue>> {
-    return activeStore().get(keys);
+  async get(keys: string[]): Promise<Record<string, StoredValue>> {
+    return getHostStore().get(keys);
   },
 
-  async set(items: Record<string, StoredValue>): Promise<void> {
-    await register(Object.keys(items));
-    await activeStore().set(items);
+  async set(items: Record<string, StoredValue>, writer = account): Promise<void> {
+    const keys = Object.keys(items);
+    await changeStore(writer, keys, async (store) => {
+      await registerIn(store, keys);
+      await store.set(items);
+    });
   },
 
-  remove(keys: string[]): Promise<void> {
-    return activeStore().remove(keys);
+  async remove(keys: string[], writer = account): Promise<void> {
+    await changeStore(writer, keys, (store) => store.remove(keys));
   },
-} satisfies Omit<HostStore, 'subscribe'>;
+
+  /**
+   * A save of the panel's state and the removal of the record it replaces, in one turn of
+   * the lock. `last`: false when the page has a later change, which the record may hold.
+   * `left`: the page left this change as a record and lived on, so it is not stored over
+   * what was saved since.
+   */
+  async save(change: StoredChange, mark: ChangeMark, { last, left }: { last: boolean; left: boolean }): Promise<void> {
+    const keys = [LAST_SAVE_KEY, ...Object.keys(change.set)];
+    await changeStore(account, keys, async (store) => {
+      if (left && !isLater(mark, (await store.get([LAST_SAVE_KEY]))[LAST_SAVE_KEY])) return;
+      await registerIn(store, keys);
+      await store.set({ [LAST_SAVE_KEY]: { ...mark, at: Date.now() }, ...change.set });
+      const gone = last ? [...change.remove, UNLOAD_RECORD_KEY] : change.remove;
+      if (gone.length > 0) await store.remove(gone);
+    });
+  },
+} satisfies Omit<HostStore, 'subscribe'> & Record<string, unknown>;
 
 /**
- * Remove every key the package has written, and the index with them.
+ * Leave what this closing page has not stored, for its account's next claim.
+ *
+ * A write that waits for anything is lost when the tab closes. So this is ONE store
+ * call with nothing awaited before it, and it names its owner instead of asking for
+ * it. False, and nothing written, in a context that never claimed.
+ */
+export function leaveUnloadRecord(change: StoredChange, mark: ChangeMark): boolean {
+  if (account === null) return false;
+  const record: UnloadRecord = { owner: account, mark, ...change };
+  void (async () => captureStore()?.set({ [UNLOAD_RECORD_KEY]: record }))().catch((error) =>
+    log.warn('Could not leave the unsaved changes', error),
+  );
+  return true;
+}
+
+/**
+ * Remove every key the package has written, and the index with them: the index as
+ * it is stored. Rejects when it cannot be read.
  *
  * Returns what it removed, so a caller can log it and a test can assert on it
  * rather than on a list written twice.
  */
-export async function purgeOwnedStorage(): Promise<string[]> {
-  const known = await loadIndex();
-  const keys = [...known];
-  try {
-    if (keys.length > 0) await activeStore().remove(keys);
-    await activeStore().remove([OWNED_KEYS_INDEX_KEY]);
-  } finally {
-    // Whatever the store did with that, this page no longer claims those keys.
-    index = Promise.resolve(new Set<string>());
-  }
+export async function purgeOwnedStorage(store: Pick<HostStore, 'get' | 'remove'> = getHostStore()): Promise<string[]> {
+  const keys = await storedIndex(store);
+  if (keys.length > 0) await store.remove(keys);
+  await store.remove([OWNED_KEYS_INDEX_KEY]);
   return keys;
 }
 
-/** Test seam: forget the index so the next read comes from the store again. */
-export function resetOwnedStorageIndex(): void {
-  index = null;
+/** Test seam: a page that has just loaded, with no account claimed for. */
+export function forgetClaim(): void {
+  account = null;
 }

@@ -89,7 +89,7 @@ describe('refreshSession', () => {
 
     // Two concurrent callers, but only one backend session create + one persist.
     expect(createSessionWithRecovery).toHaveBeenCalledTimes(1);
-    expect(storageSet).toHaveBeenCalledTimes(1);
+    expect(storageSet.mock.calls.filter(([items]) => 'sessionId' in items)).toHaveLength(1);
   });
 
   it('skips creating when a fresh session already exists (re-check)', async () => {

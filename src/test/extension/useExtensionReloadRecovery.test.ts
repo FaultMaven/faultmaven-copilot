@@ -43,7 +43,7 @@ describe('useExtensionReloadRecovery', () => {
   // Recovery talks to the backend. Without a session there is no credential to
   // talk with, and firing anyway is a doomed request on every launch.
   it('does nothing at all before there is a session', async () => {
-    renderHook(() => useExtensionReloadRecovery(false));
+    renderHook(() => useExtensionReloadRecovery(undefined));
 
     await new Promise((r) => setTimeout(r, 0));
     expect(detectExtensionReload).not.toHaveBeenCalled();
@@ -53,15 +53,15 @@ describe('useExtensionReloadRecovery', () => {
   it('recovers when a reload is detected, then clears the flag', async () => {
     detectExtensionReload.mockResolvedValue(true);
 
-    const { result } = renderHook(() => useExtensionReloadRecovery(true));
+    const { result } = renderHook(() => useExtensionReloadRecovery('user1'));
 
-    await waitFor(() => expect(mockPM.recoverConversationsFromBackend).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(mockPM.recoverConversationsFromBackend).toHaveBeenCalledWith('user1'));
     await waitFor(() => expect(clearReloadFlag).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(result.current).toBe(false));
   });
 
   it('does not recover when no reload is detected', async () => {
-    const { result } = renderHook(() => useExtensionReloadRecovery(true));
+    const { result } = renderHook(() => useExtensionReloadRecovery('user1'));
 
     await waitFor(() => expect(stampRuntimeIdentity).toHaveBeenCalled());
     expect(mockPM.recoverConversationsFromBackend).not.toHaveBeenCalled();
@@ -73,7 +73,7 @@ describe('useExtensionReloadRecovery', () => {
   // otherwise fire again on every launch for the life of the install.
   it('records the runtime identity even when nothing was recovered', async () => {
     await waitFor(async () => {
-      renderHook(() => useExtensionReloadRecovery(true));
+      renderHook(() => useExtensionReloadRecovery('user1'));
     });
 
     await waitFor(() => expect(stampRuntimeIdentity).toHaveBeenCalled());
@@ -83,7 +83,7 @@ describe('useExtensionReloadRecovery', () => {
     detectExtensionReload.mockResolvedValue(true);
     mockPM.recoverConversationsFromBackend.mockRejectedValue(new Error('offline'));
 
-    renderHook(() => useExtensionReloadRecovery(true));
+    renderHook(() => useExtensionReloadRecovery('user1'));
 
     await waitFor(() => expect(stampRuntimeIdentity).toHaveBeenCalled());
   });
@@ -94,7 +94,7 @@ describe('useExtensionReloadRecovery', () => {
     mockPM.isRecoveryInProgress.mockResolvedValue(true);
     detectExtensionReload.mockResolvedValue(true);
 
-    renderHook(() => useExtensionReloadRecovery(true));
+    renderHook(() => useExtensionReloadRecovery('user1'));
 
     await waitFor(() => expect(stampRuntimeIdentity).toHaveBeenCalled());
     expect(detectExtensionReload).not.toHaveBeenCalled();

@@ -12,7 +12,7 @@ import CopilotPanel, { type InitialCase } from '@faultmaven/copilot-ui/shared/ui
 import { useAppStore, debouncedPersist, CONVERSATION_CACHE_VERSION, CONVERSATION_CACHE_VERSION_KEY } from '@faultmaven/copilot-ui/lib/state/store';
 import { clearSessionEnding, getEpoch, isSessionEnding, markSessionEnding } from '@faultmaven/copilot-ui/lib/state/session-epoch';
 import { readBackRefusedWrite } from '@faultmaven/copilot-ui/lib/state/write-refused';
-import { resetOwnedStorageIndex } from '@faultmaven/copilot-ui/lib/owned-storage';
+import { forgetClaim } from '@faultmaven/copilot-ui/lib/owned-storage';
 import { setApiTransport } from '@faultmaven/copilot-ui/lib/api/transport';
 import { setHostStore } from '@faultmaven/copilot-ui/lib/host-store';
 import type { HostUser, WiredHost } from '@faultmaven/copilot-ui/shared/host';
@@ -51,13 +51,13 @@ const viewer = () => useAppStore.getState().currentUser?.id;
 
 beforeEach(() => {
   vi.clearAllMocks();
-  resetOwnedStorageIndex();
+  forgetClaim();
   clearSessionEnding();
   row = { ...ROW };
   reload = vi.fn();
   Object.defineProperty(window, 'location', { configurable: true, value: { href: realLocation.href, origin: realLocation.origin, reload } });
   vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: false }));
-  stub = createStubHost();
+  stub = createStubHost({ faultmaven_data_owner_id: 'stub-user' });
   setHostStore(stub.store);
   setApiTransport({ baseUrl: async () => 'http://localhost:8090', accessToken: async () => 't', sessionId: async () => null,
     clearSession: async () => undefined, onUnauthorized: async () => 'ended' as const });
@@ -101,7 +101,7 @@ describe('a panel in a host that records nobody (the Dashboard\'s dock)', () => 
     await settle();
     expect(getEpoch()).not.toBe(epoch);
     expect(useAppStore.getState().archivedCaseIds).toEqual({});
-    expect(stub.data).toEqual({});
+    expect(stub.data).toEqual({ faultmaven_data_owner_id: 'stub-user' });
     expect(viewer()).toBeUndefined();
 
     unmount();
@@ -113,7 +113,7 @@ describe('a panel in a host that records nobody (the Dashboard\'s dock)', () => 
     await settle();
     expect(viewer()).toBeUndefined();
     expect(isSessionEnding()).toBe(true);
-    expect(stub.data).toEqual({});
+    expect(stub.data).toEqual({ faultmaven_data_owner_id: 'stub-user' });
   });
 
   it('signed in again, on the same page: what is written is kept', async () => {

@@ -101,9 +101,11 @@ const navigation: HostAdapter['navigation'] = {
  * which is what the proof presses.
  */
 const authStateSubscribers = new Set<(user: HostUser | null) => void>();
+let signedIn = true;
 
 /** Stand in for another tab signing this browser out. */
 export function signOutFromAnotherTab(): void {
+  signedIn = false;
   for (const fn of [...authStateSubscribers]) fn(null);
 }
 
@@ -127,6 +129,7 @@ const session: HostAdapter['session'] = {
     authStateSubscribers.add(onChange);
     return () => authStateSubscribers.delete(onChange);
   },
+  signedInUser: async () => (signedIn ? session.user : null),
 };
 
 export const CHROME_WEB_STORE_URL =

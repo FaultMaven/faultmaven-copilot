@@ -41,7 +41,7 @@ import {
 } from '@faultmaven/copilot-ui/lib/state/store';
 import {
   OWNED_KEYS_INDEX_KEY,
-  resetOwnedStorageIndex,
+  forgetClaim,
 } from '@faultmaven/copilot-ui/lib/owned-storage';
 
 /**
@@ -93,7 +93,7 @@ describe('store debouncedPersist', () => {
     // Module-level: without this the second test's first write finds the key
     // already registered and emits no index write, so the two tests would see
     // different call sequences.
-    resetOwnedStorageIndex();
+    forgetClaim();
   });
 
   afterEach(() => {

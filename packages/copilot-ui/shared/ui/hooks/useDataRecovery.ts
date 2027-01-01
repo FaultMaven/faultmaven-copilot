@@ -14,6 +14,7 @@ import { IdMappingState, OptimisticConversationItem, idMappingManager } from '..
 import { getEpoch } from '../../../lib/state/session-epoch';
 import { createLogger } from '../../../lib/utils/logger';
 import {
+  hydrateStore,
   useAppStore,
   PERSISTED_STATE_KEYS,
   CONVERSATION_CACHE_VERSION,
@@ -162,7 +163,7 @@ export function useDataRecovery(
         // the backend on case open.
 
         // Hydrate the Zustand store
-        useAppStore.setState({
+        hydrateStore({
           conversationTitles: recoveredData.conversationTitles,
           titleSources: recoveredData.titleSources,
           conversations: recoveredData.conversations,

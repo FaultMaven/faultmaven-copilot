@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, TestRunner, vi } from 'vitest';
-import { resetOwnedStorageIndex } from '@faultmaven/copilot-ui/lib/owned-storage';
+import { forgetClaim, writeOnlyFor } from '@faultmaven/copilot-ui/lib/owned-storage';
 import { clearSessionEnding, markSessionEnding } from '@faultmaven/copilot-ui/lib/state/session-epoch';
 import { useAppStore } from '@faultmaven/copilot-ui/lib/state/store';
 import { settleStoreSave } from './settle-store-save';
@@ -17,7 +17,7 @@ describe('settling the store save when a test file ends', () => {
   beforeEach(() => {
     // Left on through the call: a file that ends under fake timers must not stall it.
     vi.useFakeTimers();
-    resetOwnedStorageIndex();
+    forgetClaim();
     storageSet.mockClear();
     logged = vi.spyOn(console, 'debug').mockImplementation(() => {});
   });
@@ -38,6 +38,17 @@ describe('settling the store save when a test file ends', () => {
 
     await vi.advanceTimersByTimeAsync(1200);
     expect(savedTitles()).toEqual([{ 'case-1': 'flushed' }]);
+    expect(logged).toHaveBeenCalledTimes(loggedByReturn);
+  });
+
+  it('in a page that has claimed the store: leaves the record, and no save scheduled again', async () => {
+    writeOnlyFor('u1');
+    changeStore('left');
+    await settleStoreSave();
+    expect(storageSet.mock.calls.map(([items]) => Object.keys(items))).toEqual([['faultmaven_unload_record']]);
+    const loggedByReturn = logged.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(2200);
+    expect(storageSet).toHaveBeenCalledTimes(1);
     expect(logged).toHaveBeenCalledTimes(loggedByReturn);
   });
 

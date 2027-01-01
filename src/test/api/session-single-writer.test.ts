@@ -47,6 +47,7 @@ const stubSession: HostSession = {
   signOut: null,
   onUnauthorized: () => 'ended' as const,
   subscribeAuthState: () => () => {},
+  async signedInUser() { return this.user; },
 };
 
 describe('the session pointer has a single writer', () => {
