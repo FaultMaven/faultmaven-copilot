@@ -433,6 +433,32 @@ describe('Background Service Worker', () => {
       expect(stored.redirect_uri).toBeUndefined();
     });
 
+    // The sign-ins the worker completes (the third is the panel's, user-scope.test.ts).
+    it.each(['the auth window', 'the Dashboard bridge'])(
+      "through %s: what another account stored goes before the sign-in is announced, and the extension's own stays",
+      async (path) => {
+        await mockStorage.local.set({
+          faultmaven_data_owner_id: 'another', conversations: { c: [] }, conversationTitles: { c: 'Theirs' }, pinnedCases: ['c'],
+          sessionId: 'theirs', faultmaven_client_id: 'theirs', faultmaven_case_cache: 'Theirs', faultmaven_owned_keys: ['faultmaven_case_cache'],
+          hasCompletedFirstRun: true, apiBaseUrl: 'https://api.faultmaven.ai',
+        });
+        global.fetch = mockOAuthFetch(TOKEN_RESPONSE, { profile: PROFILE_RESPONSE });
+        let announcedOver: Record<string, unknown> = {};
+        mockBrowser.runtime.sendMessage.mockImplementation(async (message: { type?: string }) => {
+          if (message?.type === 'auth_state_changed') announcedOver = await mockStorage.local.get(
+            ['faultmaven_data_owner_id', 'conversations', 'conversationTitles', 'pinnedCases', 'sessionId', 'faultmaven_client_id',
+              'faultmaven_case_cache', 'hasCompletedFirstRun', 'apiBaseUrl', 'access_token']);
+        });
+        if (path === 'the auth window') await signIn();
+        else await new Promise((resolve) => listeners['message'](
+          { action: 'storeAuth', payload: { access_token: 'new-token-abc', user: { user_id: 'user-789', username: 'u' } } }, { id: 'test-copilot-id' }, resolve));
+        mockBrowser.runtime.sendMessage.mockReset().mockResolvedValue(undefined);
+
+        expect(announcedOver).toEqual({
+          faultmaven_data_owner_id: 'user-789', access_token: 'new-token-abc', hasCompletedFirstRun: true, apiBaseUrl: 'https://api.faultmaven.ai',
+        });
+      });
+
     /** Drive sign-in with a hand-written auth-window outcome. */
     async function signInWith(launchWebAuthFlow: () => Promise<string>) {
       mockIdentity.launchWebAuthFlow.mockImplementationOnce(launchWebAuthFlow);

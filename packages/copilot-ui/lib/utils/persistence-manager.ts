@@ -15,6 +15,7 @@ import { getUserCases, UserCase } from "../api";
 import { ownedStorage } from '../owned-storage';
 import { OptimisticConversationItem } from "../optimistic";
 import { createLogger } from './logger';
+import type { HostStore } from '../../shared/host';
 import { isPlaceholderCaseTitle } from '../state/case-title';
 
 const log = createLogger('PersistenceManager');
@@ -217,9 +218,12 @@ export class PersistenceManager {
    * survive a logout/login cycle. Pin entries are case-id keyed; case ids are
    * unique UUIDs scoped to the owning user, so stale entries left behind on a
    * shared browser are no-ops in the UI rather than a privacy leak.
+   *
+   * `store`: the one a removal under the storage lock was given (`stored-data.ts`).
    */
   static async clearAllPersistenceData(
-    options: { preservePinnedCases?: boolean } = {}
+    options: { preservePinnedCases?: boolean } = {},
+    store: Pick<HostStore, 'remove'> = ownedStorage,
   ): Promise<void> {
     try {
       const keys: string[] = [
@@ -242,7 +246,7 @@ export class PersistenceManager {
         PersistenceManager.LAST_RECOVERY_KEY
       ];
       if (!options.preservePinnedCases) keys.push('pinnedCases');
-      await ownedStorage.remove(keys);
+      await store.remove(keys);
       log.info('Persistence data cleared', { preservePinnedCases: !!options.preservePinnedCases });
     } catch (error) {
       log.warn('Failed to clear persistence data:', error);

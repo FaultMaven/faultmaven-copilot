@@ -8,6 +8,7 @@ import { heartbeatSession } from '../../api/services/session-service';
 import { getEpoch } from '../session-epoch';
 import { createLogger } from '../../../lib/utils/logger';
 import type { StoreState } from '../store';
+import type { HostStore } from '../../../shared/host';
 import { ownedStorage } from '../../owned-storage';
 import { ErrorClassifier } from '../../errors/classifier';
 import { hasServerDirectedWait, MAX_AUTO_RETRY_WAIT_MS } from '../../errors/types';
@@ -49,7 +50,8 @@ export interface SessionSlice {
   refreshSession: () => Promise<string | null>;
   /** Stop the heartbeat and the ensure retries (the panel unmounted). */
   stopSessionTimers: () => void;
-  clearSession: () => Promise<void>;
+  /** `store`: the one a removal under the storage lock was given (`lib/stored-data.ts`). */
+  clearSession: (store?: Pick<HostStore, 'remove'>) => Promise<void>;
 }
 
 export const createSessionSlice: StateCreator<StoreState, [], [], SessionSlice> = (set, get) => {
@@ -256,14 +258,14 @@ export const createSessionSlice: StateCreator<StoreState, [], [], SessionSlice> 
 
     stopSessionTimers: stopHeartbeat,
 
-    clearSession: async () => {
+    clearSession: async (store) => {
       stopHeartbeat();
       owner = null;
 
       try {
         // The single clear. A local key list here is how three call sites came
         // to disagree about which keys a cleared session leaves behind.
-        await clearPersistedSession({ includeClientId: true });
+        await clearPersistedSession({ includeClientId: true, store });
         set({
           sessionId: null,
           isSessionInitialized: false,

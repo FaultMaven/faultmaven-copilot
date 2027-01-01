@@ -41,6 +41,8 @@ const withQueryClient = () => {
 describe('CopilotPanel initialCase', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // What is stored is this user's: mounting the panel removes nothing.
+    vi.mocked((globalThis as any).browser.storage.local.get).mockResolvedValue({ faultmaven_data_owner_id: 'stub-user' });
     useAppStore.setState({
       // The panel gates on this; the host answers it before mounting.
       initializingCapabilities: false,

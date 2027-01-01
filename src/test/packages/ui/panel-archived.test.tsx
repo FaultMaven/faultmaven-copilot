@@ -90,7 +90,7 @@ beforeEach(async () => {
   refusal = null;
   rowHeld = null;
   answers = {};
-  caches = createStubHost();
+  caches = createStubHost({ faultmaven_data_owner_id: 'stub-user' });
   setHostStore(caches.store);
   setApiTransport({ baseUrl: async () => 'http://localhost:8090', accessToken: async () => 'test-token', sessionId: async () => null,
     clearSession: async () => undefined, onUnauthorized: async () => 'ended' as const });

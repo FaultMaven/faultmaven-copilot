@@ -57,7 +57,7 @@ beforeEach(() => {
   reload = vi.fn();
   Object.defineProperty(window, 'location', { configurable: true, value: { href: realLocation.href, origin: realLocation.origin, reload } });
   vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: false }));
-  stub = createStubHost();
+  stub = createStubHost({ faultmaven_data_owner_id: 'stub-user' });
   setHostStore(stub.store);
   setApiTransport({ baseUrl: async () => 'http://localhost:8090', accessToken: async () => 't', sessionId: async () => null,
     clearSession: async () => undefined, onUnauthorized: async () => 'ended' as const });
@@ -101,7 +101,7 @@ describe('a panel in a host that records nobody (the Dashboard\'s dock)', () => 
     await settle();
     expect(getEpoch()).not.toBe(epoch);
     expect(useAppStore.getState().archivedCaseIds).toEqual({});
-    expect(stub.data).toEqual({});
+    expect(stub.data).toEqual({ faultmaven_data_owner_id: 'stub-user' });
     expect(viewer()).toBeUndefined();
 
     unmount();
@@ -113,7 +113,7 @@ describe('a panel in a host that records nobody (the Dashboard\'s dock)', () => 
     await settle();
     expect(viewer()).toBeUndefined();
     expect(isSessionEnding()).toBe(true);
-    expect(stub.data).toEqual({});
+    expect(stub.data).toEqual({ faultmaven_data_owner_id: 'stub-user' });
   });
 
   it('signed in again, on the same page: what is written is kept', async () => {

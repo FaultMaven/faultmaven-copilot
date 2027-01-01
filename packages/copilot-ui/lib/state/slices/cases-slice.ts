@@ -167,7 +167,9 @@ export interface CasesSlice {
 export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (set, get) => {
   // Cases with a delta fetch currently in flight — guards against a double-click /
   // rapid A→B→A firing two fetches for the same case with the same offset (which
-  // would append the same rows twice and PERSIST the duplicates).
+  // would append the same rows twice and PERSIST the duplicates). By session epoch
+  // too: a request the former session left out answers nobody, so the next session's
+  // opening of the same case sends its own.
   const inFlightDeltaFetches = new Map<string, Promise<boolean>>();
 
   // Re-reads of an open case being deleted, by real id: the pending timer, so
@@ -395,7 +397,8 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
         return Promise.resolve(false);
       }
 
-      const inFlight = inFlightDeltaFetches.get(caseId);
+      const slot = `${getEpoch()} ${caseId}`;
+      const inFlight = inFlightDeltaFetches.get(slot);
       if (inFlight) {
         if (drop.size > 0 || options.undone) {
           // The fetch in flight may have been sent before the rows this caller
@@ -618,8 +621,8 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
           }
           return false;
         })
-        .finally(() => inFlightDeltaFetches.delete(caseId));
-      inFlightDeltaFetches.set(caseId, fetched);
+        .finally(() => inFlightDeltaFetches.delete(slot));
+      inFlightDeltaFetches.set(slot, fetched);
       return fetched;
     },
 

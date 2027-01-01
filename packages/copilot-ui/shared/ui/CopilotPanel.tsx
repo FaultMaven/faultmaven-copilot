@@ -174,7 +174,18 @@ export default function CopilotPanel({
   onCaseChanged,
   readOnly: hostReadOnly,
 }: CopilotPanelProps) {
-  if (!useSignedInUser(host.session)) return null;
+  const { recorded, retry } = useSignedInUser(host.session);
+  if (retry) {
+    return (
+      <div role="alert" className={`${PANEL_ROOT_CLASS} flex h-full flex-col items-center justify-center gap-3 bg-fm-canvas p-6 text-center text-sm text-fm-text-primary`}>
+        <p>Couldn&apos;t prepare this browser&apos;s storage for your account.</p>
+        <button type="button" onClick={retry} className="px-3 py-2 bg-fm-accent text-white text-xs rounded hover:opacity-90">
+          Try again
+        </button>
+      </div>
+    );
+  }
+  if (!recorded) return null;
   return (
     // The panel's OWN query client, always, and not one the host passes in.
     //
@@ -208,21 +219,33 @@ export default function CopilotPanel({
 /** Sessions the host reported ended: one mounted again is not signed in again. */
 const endedSessions = new WeakSet<WiredHost['session']>();
 
-/** Records whose panel this is in the store. False, and nothing mounts, until what another user left is gone. */
-function useSignedInUser(session: WiredHost['session']): boolean {
+/**
+ * Records whose panel this is in the store, and nothing mounts until that is done: until
+ * the stored data is this user's. `retry` is there when that failed, and nothing mounts then either.
+ */
+function useSignedInUser(session: WiredHost['session']): { recorded: boolean; retry: (() => void) | null } {
   const [recorded, setRecorded] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useLayoutEffect(() => {
     let mounted = true;
     const record = () => {
       if (!mounted || endedSessions.has(session)) return;
-      const purge = useAppStore.getState().recordSignedInUser(session.user);
-      if (purge) void purge.then(record);
-      else setRecorded(session.user.id);
+      const claim = useAppStore.getState().recordSignedInUser(session);
+      if (!claim) setRecorded(session.user.id);
+      else claim.then(record, (error) => {
+        log.error('Could not claim the stored data for this account', error);
+        if (mounted) setFailed(true);
+      });
     };
+    setFailed(false);
     record();
     return () => { mounted = false; };
-  }, [session]);
-  return recorded === session.user.id;
+  }, [session, attempt]);
+  return {
+    recorded: recorded === session.user.id,
+    retry: failed ? () => setAttempt((n) => n + 1) : null,
+  };
 }
 
 // Main app content with error handler integration

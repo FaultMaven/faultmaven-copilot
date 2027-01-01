@@ -9,7 +9,7 @@ import { createLogger } from '../utils/logger';
 import { idMappingManager, OptimisticConversationItem } from '../optimistic';
 import { memoryManager } from '../utils/memory-manager';
 import { isSessionEnding } from './session-epoch';
-import { ownedStorage } from '../owned-storage';
+import { leaveUnloadRecord, ownedStorage, UNLOAD_RECORD_KEY } from '../owned-storage';
 
 const log = createLogger('Store');
 
@@ -101,6 +101,11 @@ export const useAppStore = create<StoreState>()((set, get, store) => ({
   ...createPendingOpsSlice(set, get, store)
 }));
 
+/** The last change scheduled for saving, until a save of it has landed. */
+let unsaved: Parameters<typeof debouncedPersist>[0] | null = null;
+/** The page is unloading: a save that waits for anything now is lost. */
+let unloading = false;
+
 // Debounced persistence helper
 export const debouncedPersist = debounce(
   async (stateToSave: {
@@ -115,7 +120,10 @@ export const debouncedPersist = debounce(
     // millisecond window where the debounce timer could expire naturally between
     // reload() and beforeunload, making the teardown invariant independent of event
     // ordering (#164).
-    if (isSessionEnding()) return;
+    if (isSessionEnding()) {
+      unsaved = null;
+      return;
+    }
 
     try {
       const storageData: Record<string, unknown> = {};
@@ -174,6 +182,9 @@ export const debouncedPersist = debounce(
         }
       }
 
+      // A page that never claimed the stored data saves as at any other time.
+      if (unloading && leaveUnloadRecord({ set: storageData, remove: keysToRemove })) return;
+
       if (Object.keys(storageData).length > 0) {
         await ownedStorage.set(storageData);
         log.debug('Store batched save completed', {
@@ -182,10 +193,14 @@ export const debouncedPersist = debounce(
         });
       }
 
+      // This save holds all there is. What a page left as it closed is older, and
+      // must not be applied over it.
+      if (stateToSave === unsaved) keysToRemove.push(UNLOAD_RECORD_KEY);
       if (keysToRemove.length > 0) {
         await ownedStorage.remove(keysToRemove);
         log.debug('Store cleared empty keys', keysToRemove);
       }
+      if (stateToSave === unsaved) unsaved = null;
     } catch (error) {
       log.error('Store batched save failed', error);
     }
@@ -199,12 +214,13 @@ let previousState = useAppStore.getState();
 useAppStore.subscribe((state) => {
   if (PERSISTED_STATE_KEYS.some((key) => state[key] !== previousState[key])) {
     previousState = state;
-    debouncedPersist({
+    unsaved = {
       conversationTitles: state.conversationTitles,
       titleSources: state.titleSources,
       conversations: state.conversations,
       pinnedCases: Array.from(state.pinnedCases)
-    });
+    };
+    debouncedPersist(unsaved);
   }
 });
 
@@ -214,12 +230,18 @@ useAppStore.subscribe((state) => {
 // which can be a prior user's just-purged residue — flushing it would write that
 // residue back to storage after the purge and re-home it under the new owner
 // (#164). The reload paths call `markSessionEnding()` before reloading.
+//
+// Unsaved is a save that waits for its second, and one under way, which still waits
+// for the storage lock.
 if (typeof window !== 'undefined') {
   window.addEventListener('beforeunload', () => {
     if (isSessionEnding()) {
       debouncedPersist.cancel();
     } else {
+      unloading = true;
+      if (unsaved) debouncedPersist(unsaved);
       debouncedPersist.flush();
+      unloading = false;
     }
   });
 }

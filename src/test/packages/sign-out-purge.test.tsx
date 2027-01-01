@@ -50,7 +50,11 @@ const SEEDED = {
   sessionResumed: false,
   clientId: 'client-1',
   faultmaven_client_id: 'fm-client-1',
+  // Its own session's: what removes it below is the sign-out, not the claim at the mount.
+  faultmaven_data_owner_id: 'stub-user',
 };
+/** All a sign-out leaves: whose the data was. */
+const OWNER = [`${NS}faultmaven_data_owner_id`];
 
 describe('a null auth state purges the panel', () => {
   let stub: ReturnType<typeof createStubHost>;
@@ -109,7 +113,7 @@ describe('a null auth state purges the panel', () => {
 
     await waitFor(() => {
       const surviving = Object.keys(stub.data);
-      expect(surviving, `left in the ${NS} namespace: ${surviving.join(', ')}`).toEqual([]);
+      expect(surviving, `left in the ${NS} namespace: ${surviving.join(', ')}`).toEqual(OWNER);
     });
   });
 
@@ -169,7 +173,7 @@ describe('a null auth state purges the panel', () => {
     await new Promise((r) => setTimeout(r, 20));
 
     const surviving = Object.keys(stub.data);
-    expect(surviving, `repopulated: ${surviving.join(', ')}`).toEqual([]);
+    expect(surviving, `repopulated: ${surviving.join(', ')}`).toEqual(OWNER);
   });
 
   // …and signing in again must not leave persistence latched off for the life
@@ -347,7 +351,7 @@ describe('a sign-out purge outlives the store installation', () => {
 
     await waitFor(() => {
       const surviving = Object.keys(stub.data);
-      expect(surviving, `left behind: ${surviving.join(', ')}`).toEqual([]);
+      expect(surviving, `left behind: ${surviving.join(', ')}`).toEqual(OWNER);
     });
     expect(
       said.filter((line) => line.includes('No HostStore installed')),

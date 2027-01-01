@@ -11,7 +11,7 @@
  * checking. The question is whether the rule COULD reach host markup.
  */
 import { describe, it, expect, vi, beforeAll } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -53,7 +53,7 @@ function matchable(selector: string): string {
 }
 
 /** The panel and the host's own page, side by side. Per test: RTL cleans up. */
-function renderBoth() {
+async function renderBoth() {
     useAppStore.setState({
       initializingCapabilities: false,
       capabilitiesError: null,
@@ -78,11 +78,12 @@ function renderBoth() {
         </div>
       </div>,
     );
+    await waitFor(() => expect(document.querySelector(`.${PANEL_ROOT_CLASS}`)).not.toBeNull());
 }
 
 describe('the package does not restyle the host around it', () => {
-  it('rendered both the panel and the host page beside it', () => {
-    renderBoth();
+  it('rendered both the panel and the host page beside it', async () => {
+    await renderBoth();
     expect(document.querySelector(`.${PANEL_ROOT_CLASS}`)).not.toBeNull();
     expect(screen.getByTestId('host-link')).toBeInTheDocument();
     expect(selectors.length).toBeGreaterThan(50); // the stylesheet actually compiled
@@ -90,8 +91,8 @@ describe('the package does not restyle the host around it', () => {
 
   it.each(['host-link', 'host-button', 'host-li', 'host-prose'])(
     'no rule reaches the host %s',
-    (testid) => {
-      renderBoth();
+    async (testid) => {
+      await renderBoth();
       const element = screen.getByTestId(testid);
       const reaching: string[] = [];
 
@@ -120,8 +121,8 @@ describe('the package does not restyle the host around it', () => {
 
   // …and the same rules DO reach the panel's own markup, or the check above
   // would pass against a stylesheet that styles nothing.
-  it('the panel itself is still styled', () => {
-    renderBoth();
+  it('the panel itself is still styled', async () => {
+    await renderBoth();
     const panel = document.querySelector(`.${PANEL_ROOT_CLASS}`)!;
     const reaching = selectors.filter((s) => {
       const probe = matchable(s);

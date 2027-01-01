@@ -617,8 +617,30 @@ close, reports); delete is the creator's.
   failed; after 5 s the message goes and the list's error, if any, stays.
 - **Who is looking** is `currentUser` in the store, in every host: the panel
   records its `session.user` as it mounts (`recordSignedInUser`), renders nothing
-  until another user's data is purged, and never records a session its host
+  until the stored data is that user's, and never records a session its host
   reported ended. It does not reload.
+- **Whose the stored data is** stands beside it: `DATA_OWNER_KEY`
+  (`lib/owned-storage.ts`), the one definition, outside the key index, so a
+  sign-out leaves it. `claimOwnedStorage(userId)` (`lib/stored-data.ts`) runs
+  before the first read, for every session object a page is given, also when the
+  store already holds that user (another tab may have changed the owner). Same
+  owner: nothing is removed. Another, or none recorded: the owner becomes nobody
+  (`NO_OWNER`), everything is removed by `removeStoredData`, which sign-out uses
+  too, and read back as gone, and the new owner is written last. A claim that
+  fails rejects and the panel shows *Try again*; it never mounts over data it
+  could not remove.
+  - From its claim on, a page writes through `ownedStorage` only while the stored
+    owner is its own; a refused write is dropped. Sign-out's removal leaves the
+    store alone when the owner is another account by then. A context that never
+    claims (the background worker, the options page) writes unchecked.
+  - Claim, fenced write and removal take one Web Lock (`exclusively`). It is the
+    innermost: **nothing inside it takes a lock or calls `ownedStorage`**, which
+    would wait for the lock its caller holds. Use the store you were given.
+  - A closing page cannot wait for a lock. It leaves its unsaved change in one
+    `set` call, with its owner (`UNLOAD_RECORD_KEY`). Only a claim reads it:
+    applied if it is the claimer's, removed either way. Never hydrate from it.
+  - State in memory that outlives a session goes by the session epoch, as
+    `inFlightDeltaFetches` does.
 - **Read-only open case** (`lib/cases/driver.ts`): the extension host's
   `useActiveCaseDrivenByOther` (`src/extension/useActiveCaseDriver.ts`)
   passes `readOnly={isDrivenByOther(activeCase, currentUser.id)}`; unknown (a

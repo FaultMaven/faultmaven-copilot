@@ -3,6 +3,7 @@ import { clientSessionManager } from "../session/client-session-manager";
 import { getEpoch } from '../state/session-epoch';
 import { createLogger } from "../utils/logger";
 import { Session } from "./types";
+import type { HostStore } from '../../shared/host';
 
 const log = createLogger('SessionCore');
 
@@ -75,14 +76,16 @@ export interface ClearPersistedSessionOptions {
    * caller ending the identity, not the session, asks for this.
    */
   includeClientId?: boolean;
+  /** The store a removal under the storage lock was given (`lib/stored-data.ts`). */
+  store?: Pick<HostStore, 'remove'>;
 }
 
 export async function clearPersistedSession(
-  { includeClientId = false }: ClearPersistedSessionOptions = {}
+  { includeClientId = false, store = ownedStorage }: ClearPersistedSessionOptions = {}
 ): Promise<void> {
   const keys: string[] = [...SESSION_KEYS];
   if (includeClientId) keys.push(CLIENT_KEY);
-  await ownedStorage.remove(keys);
+  await store.remove(keys);
 }
 
 // The tail of the in-context ensure chain (used only when the Web Locks API is

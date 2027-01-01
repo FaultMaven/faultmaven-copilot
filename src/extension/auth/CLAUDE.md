@@ -56,8 +56,9 @@ stays at rest after a "full" logout — a partial teardown no test sees.
 
 `subscribeExtensionAuthState` watches `authState`, whose disappearance is the
 sign-out. Clearing credential keys without it ends a session unobservably. It
-also watches the data owner (`DATA_OWNER_KEY`, which every sign-in writes AFTER
-purging the previous user's data). When the owner becomes the user the row
+also watches the data owner (`DATA_OWNER_KEY`, the shared UI's, which a claim of
+the stored data writes AFTER purging the previous user's; while it purges, the
+owner is the empty string, which completes no sign-in). When the owner becomes the user the row
 names, that user's sign-in is complete, and the panel re-scopes to it with no
 broadcast needed. It checks once on subscribing too, so a sign-in that completed
 before the panel subscribed (the startup gap) is not missed (#350). It never
@@ -222,7 +223,9 @@ maps it so startup reads storage once.
 What `clearAllAuthData()` does **not** cover: persisted conversations, titles,
 pinned cases and the resumable client id are purged by
 `auth-slice.signOutLocally()` in the package, which needs a **mounted panel** to
-observe the `authState` change.
+observe the `authState` change. With none mounted they stay until the next
+sign-in (`enforceUserDataScope`) or panel, whose claim removes them unless they
+are that same user's (`packages/copilot-ui/CLAUDE.md`, "Whose the stored data is").
 
 ### Logout
 
@@ -265,7 +268,9 @@ writes a session and code that decides a stored session must go (copilot#342,
 refresh's CAS + rotated write, and the teardown (`clearAllAuthData`). Only
 storage work is held; no network call runs inside it. Nothing awaited inside
 it may take it again: Web Locks are not re-entrant, which is why the repair
-calls `runTeardown` rather than `clearAllAuthData`.
+calls `runTeardown` rather than `clearAllAuthData`. The shared UI's storage lock
+(`exclusively`, `lib/owned-storage.ts`) may be taken under this one, never the
+other way round.
 
 What the lock adds over a one-snapshot read is exclusion between a decision and
 its act. The repair's snapshot alone already keeps a sign-in landing in an EMPTY

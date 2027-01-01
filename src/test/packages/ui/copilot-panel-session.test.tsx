@@ -9,7 +9,7 @@
  * signed-out user's shell.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, render } from '@testing-library/react';
+import { act, render, waitFor } from '@testing-library/react';
 import React from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import CopilotPanel from '@faultmaven/copilot-ui/shared/ui/CopilotPanel';
@@ -60,21 +60,21 @@ describe('CopilotPanel requires a session', () => {
     ).toThrow();
   });
 
-  it('renders the panel when the host carries one', () => {
+  it('renders the panel when the host carries one', async () => {
     const { host } = createStubHost();
 
     const { container } = render(<CopilotPanel host={host} />, {
       wrapper: withQueryClient(),
     });
 
-    expect(container).not.toBeEmptyDOMElement();
+    await waitFor(() => expect(container).not.toBeEmptyDOMElement());
     // And no sign-in anywhere in it.
     expect(container.textContent ?? '').not.toMatch(/sign in|log in|password/i);
   });
 
   // The FaultMaven session is minted and reused for this user only
   // (faultmaven#1460), as the host names them.
-  it("initialises the FaultMaven session for the host session's user", () => {
+  it("initialises the FaultMaven session for the host session's user", async () => {
     const realInitializeSession = useAppStore.getState().initializeSession;
     const initializeSession = vi.fn().mockResolvedValue(undefined);
     useAppStore.setState({ initializeSession });
@@ -82,7 +82,7 @@ describe('CopilotPanel requires a session', () => {
       const { host } = createStubHost();
       render(<CopilotPanel host={host} />, { wrapper: withQueryClient() });
 
-      expect(initializeSession).toHaveBeenCalledWith(true, host.session.user.id);
+      await waitFor(() => expect(initializeSession).toHaveBeenCalledWith(true, host.session.user.id));
     } finally {
       useAppStore.setState({ initializeSession: realInitializeSession });
     }
@@ -110,7 +110,7 @@ describe('the panel reacts to the host reporting a sign-out', () => {
 
     render(<CopilotPanel host={stub.host} />, { wrapper: withQueryClient() });
 
-    expect(stub.subscribeAuthState).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(stub.subscribeAuthState).toHaveBeenCalledTimes(1));
 
     await act(async () => {
       stub.authStateChanged(null);
@@ -125,6 +125,7 @@ describe('the panel reacts to the host reporting a sign-out', () => {
   it('fences the session so in-flight writers cannot repopulate it', async () => {
     const stub = createStubHost();
     render(<CopilotPanel host={stub.host} />, { wrapper: withQueryClient() });
+    await waitFor(() => expect(stub.subscribeAuthState).toHaveBeenCalled());
     const before = getEpoch();
 
     await act(async () => {
@@ -137,6 +138,8 @@ describe('the panel reacts to the host reporting a sign-out', () => {
   it('unsubscribes when the panel unmounts', async () => {
     const stub = createStubHost();
     const { unmount } = render(<CopilotPanel host={stub.host} />, { wrapper: withQueryClient() });
+
+    await waitFor(() => expect(stub.subscribeAuthState).toHaveBeenCalled());
 
     unmount();
     useAppStore.setState({ currentUser: OPERATOR });

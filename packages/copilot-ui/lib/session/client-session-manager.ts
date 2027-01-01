@@ -7,6 +7,7 @@ import { fetchWithTimeout } from '../utils/fetch-timeout';
 import { errorBodyText } from '../errors/error-body';
 import { AuthenticationError, CredentialUnavailableError } from '../errors/types';
 import { handleAuthError } from '../api/auth-verdict';
+import type { HostStore } from '../../shared/host';
 
 const log = createLogger('ClientSessionManager');
 
@@ -226,10 +227,10 @@ export class ClientSessionManager {
    * Note: This is primarily used internally for session expiration recovery.
    * UI no longer exposes manual session forcing to users.
    */
-  async clearClientId(): Promise<void> {
+  async clearClientId(store: Pick<HostStore, 'remove'> = ownedStorage): Promise<void> {
     this.clientId = null;
 
-    await ownedStorage.remove([ClientSessionManager.CLIENT_ID_KEY]);
+    await store.remove([ClientSessionManager.CLIENT_ID_KEY]);
     
     log.info('Client ID cleared - next session will be new');
   }
