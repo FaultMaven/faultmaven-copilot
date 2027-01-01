@@ -926,6 +926,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/me/preferences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Preferences
+         * @description What the caller's new cases start with, and the deployment's defaults.
+         */
+        get: operations["get_preferences_api_v1_auth_me_preferences_get"];
+        /**
+         * Set Preferences
+         * @description Save what the caller's new cases start with.
+         *
+         *     Both values are sent; null is the deployment's default. No existing case
+         *     changes: a case's own values are set with `PUT /cases/{case_id}/runbook-use`.
+         */
+        put: operations["set_preferences_api_v1_auth_me_preferences_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/oauth/authorize": {
         parameters: {
             query?: never;
@@ -1945,6 +1972,26 @@ export interface paths {
          */
         get: operations["download_case_report_api_v1_cases__case_id__reports__report_id__download_get"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cases/{case_id}/runbook-use": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Case Runbook Use
+         * @description Which runbooks the case's investigation may search, from its next turn on: a turn already running ends under the earlier values. Both values are sent. Only the case's driver may change them, and only while the case is open. A question the user asks about the knowledge base itself is answered from every runbook they can read, whatever is set here. `GET /cases/{case_id}` shows the values. Going back to values sent moments ago answers 409 `DUPLICATE_REQUEST` and changes nothing: send them again after `Retry-After`.
+         */
+        put: operations["set_case_runbook_use_api_v1_cases__case_id__runbook_use_put"];
         post?: never;
         delete?: never;
         options?: never;
@@ -4789,6 +4836,18 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+            /**
+             * Use Builtin Runbooks
+             * @description Whether that includes the built-in runbooks. Without effect while `use_runbooks` is false.
+             * @default true
+             */
+            use_builtin_runbooks: boolean;
+            /**
+             * Use Runbooks
+             * @description Whether the case's investigation searches runbooks. Set when the case is created, from its creator's preference or the deployment's default, and changed by its driver with `PUT /cases/{case_id}/runbook-use`.
+             * @default true
+             */
+            use_runbooks: boolean;
             /** User Id */
             user_id: string;
             /**
@@ -5000,6 +5059,22 @@ export interface components {
              * @default 1
              */
             version: number;
+        };
+        /**
+         * CaseRunbookUse
+         * @description Which runbooks a case's investigation may search.
+         */
+        CaseRunbookUse: {
+            /**
+             * Use Builtin Runbooks
+             * @description Whether that includes the built-in runbooks. Kept, and without effect, while `use_runbooks` is false.
+             */
+            use_builtin_runbooks: boolean;
+            /**
+             * Use Runbooks
+             * @description Whether the investigation searches runbooks at all
+             */
+            use_runbooks: boolean;
         };
         /**
          * CaseSearchRequest
@@ -6962,7 +7037,7 @@ export interface components {
             role: "user" | "assistant" | "system";
             /**
              * Sources
-             * @description On an assistant row: the knowledge-base sections the model was given on that turn — pre-fetched, found for the user's question about the knowledge base, or cited from the assistant's own kb_qa search (`metadata.trigger`) — exactly as the live `TurnResponse.sources` returned them, `new_this_turn` included, and gated the same way for the reader making this request: an excerpt of a runbook the reader cannot open, or one with no `metadata.document_id`, is returned with empty `content`, null `confidence` and `metadata` of only `{"access": "restricted", "runbook": n}`. `n` is an integer from 1, numbered by first appearance among this row's redacted entries and derived from nothing else, never the runbook's id: entries sharing `n` are sections of one runbook. Numbers are per list, so the same `n` in two rows says nothing about whether they are one runbook. The operator break-glass transcript (`/admin/cases/{case_id}/messages`) returns the stored copy, ungated and with no `runbook` key. Null on a row whose turn listed none (and on every user or system row).
+             * @description On an assistant row: the knowledge-base sections found for the user's question about the knowledge base on that turn, and those the reply says it used (`metadata.trigger`), exactly as the live `TurnResponse.sources` returned them, `new_this_turn` included, and gated the same way for the reader making this request: an excerpt of a runbook the reader cannot open, or one with no `metadata.document_id`, is returned with empty `content`, null `confidence` and `metadata` of only `{"access": "restricted", "runbook": n}`. `n` is an integer from 1, numbered by first appearance among this row's redacted entries and derived from nothing else, never the runbook's id: entries sharing `n` are sections of one runbook. Numbers are per list, so the same `n` in two rows says nothing about whether they are one runbook. The operator break-glass transcript (`/admin/cases/{case_id}/messages`) returns the stored copy, ungated and with no `runbook` key. Null on a row whose turn listed none (and on every user or system row).
              */
             sources?: components["schemas"]["Source"][] | null;
             /**
@@ -7654,6 +7729,16 @@ export interface components {
             title: string;
         };
         /**
+         * RunbookDefaults
+         * @description What a new case starts with when its creator chose nothing.
+         */
+        RunbookDefaults: {
+            /** Use Builtin Runbooks */
+            use_builtin_runbooks: boolean;
+            /** Use Runbooks */
+            use_runbooks: boolean;
+        };
+        /**
          * RunbookDifficulty
          * @description ``difficulty`` (optional): the expertise a runbook assumes.
          * @enum {string}
@@ -7875,7 +7960,7 @@ export interface components {
             } | null;
             /**
              * New This Turn
-             * @description For a knowledge-base source in a turn's `sources`: true when this runbook excerpt was not in the prompt of the case's previous turn that carried pre-fetched knowledge-base context. That context stands in every prompt from the turn it is fetched until the next fetch replaces it, so a client shows the list where something is new rather than under every answer. Always true on a source whose `metadata.trigger` is `question` (the runbooks a lookup found for the user's own question about the knowledge base) or `kb_qa` (a section the assistant's own knowledge-base search answered from): those answer that turn. Null on any other source.
+             * @description For a knowledge-base source in a turn's `sources`: true, because a search run for that turn found it. On a turn stored by an earlier version it can be false: the excerpt also stood in an earlier turn's prompt. Null on any other source.
              */
             new_this_turn?: boolean | null;
             type: components["schemas"]["SourceType"];
@@ -8162,7 +8247,7 @@ export interface components {
             progress_transparency?: components["schemas"]["ProgressTransparencyInfo"] | null;
             /**
              * Sources
-             * @description The knowledge-base sections the model was given for this turn, each listed once, under one of three origins told apart by `metadata.trigger`. `symptom` / `root_cause`: the pre-fetched sections (the PUSH channel, governed by KB_PREFETCH_ENABLED) the prompt carried after the section budget, less any a search of this turn also found. A pre-fetch that fires while the turn's response is applied (the case transitions, the root-cause edge) first reaches the NEXT turn's prompt, and is listed there; INQUIRY's symptom search runs before the prompt is built, so it reaches its own turn. The context stands in every prompt until a pre-fetch replaces it, so it repeats turn to turn; `new_this_turn` marks the excerpts the previous pre-fetched context did not carry. `question`: the sections a lookup found for the user's own question about the knowledge base on this turn — present whatever KB_PREFETCH_ENABLED says. `kb_qa`: sections the model's own kb_qa calls answered from on this turn, when the reply came from the tool loop that saw them; capped (five, two per runbook, best-scored first), never one without a document id, and never one the lookup also found, which stays `question`. Both searches' entries are always `new_this_turn`, and one that took over a pushed section carries `metadata.also_pushed`. Each entry carries the matched excerpt as `content`, the retrieval score as `confidence`, and the runbook's `document_id`/`title` under `metadata` so a client can link to it. Empty when none of the three supplied a section. The turn retrieves with the case driver's knowledge; each excerpt is checked against the requester when returned, and one of a runbook the requester cannot open (no longer shared with them, or never was), or one with no `metadata.document_id`, is returned redacted: `type` and `new_this_turn` kept, `content` empty, `confidence` null, and `metadata` of only `{"access": "restricted", "runbook": n}`. `n` is an integer from 1, numbered by first appearance among this list's redacted entries and derived from nothing else, never the runbook's id: entries sharing `n` are sections of one runbook. Numbers are per list, so the same `n` in two responses says nothing about whether they are one runbook.
+             * @description The runbook sections this turn's reply cites, each listed once. `metadata.trigger` says which search found it. `question`: the lookup for the user's own question about the knowledge base; what it showed is listed whether or not the reply used it. `kb_qa`: the model's own search. `symptom`: the engine's search for the problem statement, run on a turn that gives the model no search of its own. A `kb_qa` or `symptom` section is listed only when the reply says it drew on it, best-scored first, never one without a document id, and never one the lookup also found, which stays `question`. Turns stored by an earlier version can also hold `root_cause`, `symptom` sections the reply did not use, and `metadata.also_pushed`. Each entry carries the matched excerpt as `content`, the retrieval score as `confidence`, and the runbook's `document_id`/`title` under `metadata` so a client can link to it. Empty when the reply cites none. The turn retrieves with the case driver's knowledge; each excerpt is checked against the requester when returned, and one of a runbook the requester cannot open (no longer shared with them, or never was), or one with no `metadata.document_id`, is returned redacted: `type` and `new_this_turn` kept, `content` empty, `confidence` null, and `metadata` of only `{"access": "restricted", "runbook": n}`. `n` is an integer from 1, numbered by first appearance among this list's redacted entries and derived from nothing else, never the runbook's id: entries sharing `n` are sections of one runbook. Numbers are per list, so the same `n` in two responses says nothing about whether they are one runbook.
              */
             sources?: components["schemas"]["Source"][];
             /** Suggested Actions */
@@ -8434,6 +8519,41 @@ export interface components {
              * @description Username
              */
             username: string;
+        };
+        /**
+         * UserPreferences
+         * @description The caller's preferences, with what stands in for a null.
+         */
+        UserPreferences: {
+            /** @description The deployment's values, in force where a preference is null */
+            defaults: components["schemas"]["RunbookDefaults"];
+            /**
+             * Use Builtin Runbooks
+             * @description Whether that includes the built-in runbooks. Null: the deployment's default.
+             */
+            use_builtin_runbooks: boolean | null;
+            /**
+             * Use Runbooks
+             * @description Whether the investigation of a new case searches runbooks. Null: the deployment's default.
+             */
+            use_runbooks: boolean | null;
+        };
+        /**
+         * UserPreferencesUpdate
+         * @description What the caller's new cases start with. Both are sent; null is the
+         *     deployment's default.
+         */
+        UserPreferencesUpdate: {
+            /**
+             * Use Builtin Runbooks
+             * @description Whether that includes the built-in runbooks. Null: the deployment's default.
+             */
+            use_builtin_runbooks: boolean | null;
+            /**
+             * Use Runbooks
+             * @description Whether the investigation of a new case searches runbooks. Null: the deployment's default.
+             */
+            use_runbooks: boolean | null;
         };
         /**
          * UserProfile
@@ -9550,6 +9670,70 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AvailableScopesResponse"];
+                };
+            };
+        };
+    };
+    get_preferences_api_v1_auth_me_preferences_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserPreferences"];
+                };
+            };
+        };
+    };
+    set_preferences_api_v1_auth_me_preferences_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UserPreferencesUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserPreferences"];
+                };
+            };
+            /** @description This request changed nothing: send it after `Retry-After`. Told apart by `x-error-code`: `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through). */
+            409: {
+                headers: {
+                    /** @description Seconds, only on a conflict that says to wait. */
+                    "Retry-After"?: number;
+                    /** @description Which conflict. */
+                    "x-error-code"?: "DUPLICATE_REQUEST";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -11235,6 +11419,71 @@ export interface operations {
                 headers: {
                     /** @description Which conflict. */
                     "x-error-code"?: "CASE_ARCHIVED";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_case_runbook_use_api_v1_cases__case_id__runbook_use_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Case ID */
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CaseRunbookUse"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseRunbookUse"];
+                };
+            };
+            /** @description `x-error-code: CASE_NOT_DRIVER`: the caller reads the case but does not drive it, and this write is the driver's. Nothing was written. */
+            403: {
+                headers: {
+                    /** @description Which refusal. */
+                    "x-error-code"?: "CASE_NOT_DRIVER";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `x-error-code: CASE_NOT_FOUND`: the case does not exist, was deleted, or the caller cannot read it; the three are not told apart. A 404 for something inside the case (a file, evidence, a report) carries no `x-error-code`. */
+            404: {
+                headers: {
+                    /** @description Present when the CASE is what was not found. */
+                    "x-error-code"?: "CASE_NOT_FOUND";
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Conflict; nothing was changed. Told apart by `x-error-code`: `CASE_TERMINAL` (the case is already resolved or closed, and read-only); `CASE_VERSION_CONFLICT` (with `conflict_reason: concurrent_update`: the case changed meanwhile; reload and retry); `CASE_DELETE_IN_PROGRESS` (the case is being deleted, so a write was refused: reload it, and do not retry while it reads `deleting: true`; what this request had already saved goes with the case); `CASE_ARCHIVED` (the case is archived, so a write, or a read of its content, was refused: do not retry; `GET /cases/{case_id}` still answers, with `archive` set); `DUPLICATE_REQUEST` (this session sent the same request moments ago: wait, then reload; it may already have gone through). */
+            409: {
+                headers: {
+                    /** @description Seconds, only on a conflict that says to wait. */
+                    "Retry-After"?: number;
+                    /** @description Which conflict. */
+                    "x-error-code"?: "CASE_TERMINAL" | "CASE_VERSION_CONFLICT" | "CASE_DELETE_IN_PROGRESS" | "CASE_ARCHIVED" | "DUPLICATE_REQUEST";
                     [name: string]: unknown;
                 };
                 content?: never;

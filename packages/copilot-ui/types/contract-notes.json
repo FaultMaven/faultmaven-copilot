@@ -1,6 +1,24 @@
 {
-  "contractVersion": "19.13.0",
+  "contractVersion": "19.14.0",
   "entries": [
+    {
+      "body": "`PUT /cases/{case_id}/runbook-use` sets a case's `use_runbooks` and\n`use_builtin_runbooks`. The case's driver sends both, while the case is open. They take\neffect from the next turn. `CaseDetail` carries both.\n\n`GET` and `PUT /auth/me/preferences` read and save what the caller's new cases start\nwith. Null is the deployment's default, which the answer carries under `defaults`. No\nexisting case changes.\n\nMINOR: three new operations and two new response fields. A client that does nothing keeps\ntoday's behaviour: both are true unless the deployment or the user chose otherwise.",
+      "level": "MINOR",
+      "title": "A case can leave runbooks out of its investigation, or only the built-in ones, and a user can choose what their new cases start with.",
+      "version": "19.14.0"
+    },
+    {
+      "body": "The engine used to fetch runbooks at set points of a case, keep them on it and\nshow them in every later prompt, and each turn listed them. It no longer does. `sources`\nis what the reply cites: the sections it says it used, and those found for the user's own\nquestion about the knowledge base. So a list is shorter, and often empty.\n\n`metadata.trigger` `symptom` now marks a section the engine found for the problem\nstatement on a turn that gives the model no search of its own, and is listed only when\nthe reply used it. New turns carry no `root_cause` and no `metadata.also_pushed`, and\n`new_this_turn` is always true on them. Turns stored before keep what they have.\n\nThe `features` map of `GET /admin/config/status` loses the key `kb_prefetch`, with the\nsetting `KB_PREFETCH_ENABLED` it reported.\n\nPATCH: no field, type or status changes.",
+      "level": "PATCH",
+      "title": "A turn's `sources` no longer repeat runbooks the engine fetched ahead of time, and `GET /admin/config/status` no longer reports `kb_prefetch`.",
+      "version": "19.13.2"
+    },
+    {
+      "body": "A reply no longer ends with a `*Sources: ...*` line naming runbooks. `sources` is\nthe only citation of a runbook, and it is checked for each reader. A client that showed\nrunbooks from that line reads `sources` instead. Replies stored before this keep their\nline. Every section the reply used is listed: the cap of five, two per runbook, is gone.\n\nPATCH: no field, type or status changes.",
+      "level": "PATCH",
+      "title": "A turn's `sources` with `metadata.trigger` `kb_qa` are now the runbook sections the reply says it used, not every section the search found (#3650).",
+      "version": "19.13.1"
+    },
     {
       "body": "No case is archived yet, so no answer changes today. A case with `archive` null\nanswers as before.\n\nA later release empties the stored case 60 days after it was archived, and the answer\nis the same before and after that. What is left cannot give the message clock, which\ncounts asides, nor whether the case was escalated. So both fields change when the case\nis archived, with `description` and the counts. No message can be read by its turn\nthen: `GET /cases/{case_id}/messages` answers 409 `CASE_ARCHIVED`.\n\nMINOR: no field is added or removed, for a state that no case is in yet.",
       "level": "MINOR",
