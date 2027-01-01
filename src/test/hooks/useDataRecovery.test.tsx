@@ -39,7 +39,7 @@ vi.mock('@faultmaven/copilot-ui/lib/optimistic', () => ({
 vi.mock('@faultmaven/copilot-ui/lib/state/store', () => ({
   useAppStore: {
     setState: (...a: any[]) => setState(...a),
-    getState: () => ({ handleCaseSelect })
+    getState: () => ({ handleCaseSelect, conversations: {} })
   },
   hydrateStore: (...a: any[]) => setState(...a),
   saveNow: () => undefined,

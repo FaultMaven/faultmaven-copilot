@@ -466,6 +466,7 @@ export function useDataUpload(onCaseChanged?: (caseId: string) => void) {
           // `selectCaseTitle`, so pinning it would shadow the real title the
           // server writes moments later (fm#1069).
           await landLazyCase(optimisticCaseId, caseData, epoch);
+          if (epoch !== getEpoch()) return { success: false, message: '', sent: false };
 
           log.info('Case created:', targetCaseId);
         } catch (error) {

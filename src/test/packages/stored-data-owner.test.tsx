@@ -836,21 +836,140 @@ describe('a change of the panel\'s state', () => {
     expect(list()).toHaveTextContent('Renamed pins:case-p');
   });
 
-  it('that a full store refused: there when the panel opens again, and stored with the next one there is room for', async () => {
+  /** Another tab is in the middle of its own write; the returned function ends it. */
+  const holdTheLock = () => {
+    let free = () => {};
+    void navigator.locks.request('faultmaven-owned-storage', {}, () => new Promise<void>((resolve) => { free = resolve; }));
+    return async () => { await act(async () => { free(); }); await settle(); };
+  };
+  const full = () => { tabs.browser.at = (op) => { if (op.kind === 'set') throw new Error('quota'); }; };
+  const save = async () => { debouncedPersist.flush(); await settle(); };
+
+  it('that a full store refused: lasts until the panel closes, and a turn the close cut off is not shown for good', async () => {
     stage('chrome.storage', stored('bob', BOBS));
     const view = await mount(BOB);
-    tabs.browser.at = (op) => { if (op.kind === 'set') throw new Error('quota'); };
-    act(() => change('Renamed'));
-    debouncedPersist.flush();
-    await settle();
+    full();
+    act(() => {
+      change('Renamed');
+      useAppStore.setState({ conversations: { 'case-a': [...messages(BOBS)['case-a'],
+        { id: 'q', question: 'cut off', optimistic: true, loading: false }, { id: 'a', response: '', optimistic: true, loading: true }] } } as never);
+    });
+    await save();
+    expect(list()).toHaveTextContent('Renamed pins:case-p');
     view.unmount();
     await mount(BOB);
-    expect(list()).toHaveTextContent('Renamed pins:case-p');
+    expect(list()).toHaveTextContent('Of Bob pins:case-a');
+    expect(useAppStore.getState().conversations).toEqual(messages(BOBS));
+  });
+
+  it('refused for an account that left: the next one\'s panel, opened again, still reads the store', async () => {
+    stage('chrome.storage', stored('alice', ALICES));
+    const hers = await mount(ALICE);
+    full();
+    act(() => change('Renamed'));
+    await save();
     tabs.browser.at = () => {};
-    act(() => useAppStore.setState({ titleSources: { 'case-a': 'user' } }));
-    debouncedPersist.flush();
+    await act(async () => { stub.authStateChanged(null); });
+    hers.unmount();
     await settle();
-    expect(tabs.data()).toMatchObject({ conversationTitles: { 'case-a': 'Renamed' }, pinnedCases: ['case-p'] });
+    (await mount(BOB)).unmount();
+    const other = await openTab(BOB);
+    change('Later', other.app);
+    other.save.flush();
+    await settle();
+    await mount(BOB);
+    expect(list()).toHaveTextContent('Later pins:case-p');
+    fireEvent.click(screen.getByText('pin'));
+    await settle();
+    expect(tabs.data()).toMatchObject({ conversationTitles: { 'case-a': 'Later' }, pinnedCases: ['case-p', 'case-b'] });
+  });
+
+  it('made while the panel that opens again waits for its save: a reply that lands then, and a turn sent then, stay', async () => {
+    stage('chrome.storage', stored('bob', BOBS));
+    const routed = fetchWithTimeout.getMockImplementation()!;
+    let reply = () => {};
+    fetchWithTimeout.mockImplementation((url: string, init?: { body?: string }) => (url.includes('/messages')
+      ? new Promise((resolve) => { reply = () => resolve(wire(200, { total_count: 2, messages: [
+        { message_id: 'm2', role: 'assistant', content: 'It is the disk', created_at: '2026-12-01T00:01:00Z', turn_number: 1 }] })); }) : url.endsWith('/cases/case-a')
+      ? wire(200, { ...ROW, user_id: 'bob', driver_id: 'bob' }) : routed(url, init)));
+    const host = hostOf(BOB);
+    const open = async () => {
+      const view = render(<CopilotPanel host={host} initialCase={{ kind: 'existing', caseId: 'case-a' }} />);
+      await settle();
+      return view;
+    };
+    const view = await open();
+    act(() => change('Renamed'));
+    view.unmount();
+    const release = holdTheLock();
+    await open();
+    await act(async () => { reply(); });
+    act(() => useAppStore.getState().setConversations((prev) => ({ ...prev, 'case-a': [...prev['case-a'],
+      { id: 'opt_q', question: 'And now?', optimistic: true, loading: false, turn_number: 2 } as never] })));
+    await release();
+    expect(list()).toHaveTextContent('Renamed pins:case-p');
+    expect(document.body).toHaveTextContent('It is the disk');
+    expect(document.body).toHaveTextContent('And now?');
+    expect(useAppStore.getState().conversations['case-a'].map((row) => row.id)).toEqual(['m1', 'm2', 'opt_q']);
+    await save();
+    expect(tabs.data().conversations['case-a'].map((row: { id: string }) => row.id)).toEqual(['m1', 'm2']);
+  });
+
+  it('a pin while that save is slow to land: shown and stored', async () => {
+    stage('chrome.storage', stored('bob', BOBS));
+    const host = hostOf(BOB);
+    const view = render(<CopilotPanel host={host} />);
+    await settle();
+    act(() => change('Renamed'));
+    view.unmount();
+    let go = () => {};
+    const held = new Promise<void>((resolve) => { go = resolve; });
+    tabs.browser.at = (op) => (op.kind === 'set' ? held : undefined);
+    render(<CopilotPanel host={host} />);
+    await settle();
+    fireEvent.click(screen.getByText('pin'));
+    await act(async () => { go(); });
+    await settle();
+    expect(list()).toHaveTextContent('Renamed pins:case-p,case-b');
+    expect(tabs.data()).toMatchObject({ conversationTitles: { 'case-a': 'Renamed' }, pinnedCases: ['case-p', 'case-b'] });
+  });
+
+  it.each([['stores', 5, 6], ['refuses every save', 5, 6], ['refuses every save, with no change', 0, 1]])(
+    'made during each of several reads, in a store that %s: %i changes, %i reads, and the panel has read', async (how, changes, reads) => {
+      stage('chrome.storage', stored('bob', BOBS));
+      const view = await mount(BOB);
+      act(() => change('0'));
+      view.unmount();
+      let seen = 0;
+      tabs.browser.at = (op) => {
+        if (op.kind === 'set' && how !== 'stores') throw new Error('quota');
+        if (op.kind === 'get' && op.keys.includes('pinnedCases') && seen++ < changes) change(String(seen));
+      };
+      await mount(BOB);
+      expect(seen).toBe(reads);
+      expect(list()).toHaveTextContent(how === 'stores' ? '5 pins:case-p' : 'Of Bob pins:case-a');
+    });
+
+  it('whose session ends while the panel that opens again waits for its save: nothing comes back into the page', async () => {
+    stage('chrome.storage', stored('alice', ALICES));
+    const host = hostOf(ALICE);
+    const view = render(<CopilotPanel host={host} />);
+    await settle();
+    act(() => change(`${ALICES}, renamed`));
+    view.unmount();
+    const release = holdTheLock();
+    render(<CopilotPanel host={host} />);
+    await settle();
+    let go = () => {};
+    const held = new Promise<void>((resolve) => { go = resolve; });
+    tabs.browser.at = (op) => (op.kind === 'remove' && op.keys.includes('conversationTitles') ? held : undefined);
+    await act(async () => { stub.authStateChanged(null); });
+    await release();
+    expect(tabs.data().conversationTitles).toEqual({ 'case-a': `${ALICES}, renamed` }); // the sign-out's removal is still to come
+    const { conversations, conversationTitles } = useAppStore.getState();
+    expect([conversations, conversationTitles]).toEqual([{}, {}]);
+    go();
+    await settle();
   });
 
   it('none: another tab\'s save is what the panel shows when it opens again', async () => {

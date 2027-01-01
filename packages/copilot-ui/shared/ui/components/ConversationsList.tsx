@@ -254,6 +254,7 @@ export function ConversationsList({
       });
 
       const { title, source } = await generateCaseTitle(resolvedCaseId, { max_words: 8 });
+      if (epoch !== getEpoch()) return; // Of a session that is over: not the next account's.
 
       const newTitle = (title || '').trim();
       if (!newTitle) {
@@ -325,6 +326,7 @@ export function ConversationsList({
   };
 
   const handleDeleteCase = async (caseId: string) => {
+    const epoch = getEpoch();
     // The row removed optimistically, and its place. A failed or refused delete
     // re-inserts it (only it, never twice) unless a server list stored since
     // has already said whether it is listed.
@@ -352,6 +354,7 @@ export function ConversationsList({
       log.info('Deleting case', { caseId });
 
       await deleteCaseApi(caseId);
+      if (epoch !== getEpoch()) return; // What is opened next below is the next account's page.
 
       // Success - case deleted
       log.info('Case deleted successfully', { caseId });

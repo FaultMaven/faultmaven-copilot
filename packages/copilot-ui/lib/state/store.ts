@@ -108,7 +108,7 @@ export const debouncedPersist = debounce(
     titleSources: Record<string, 'user' | 'backend' | 'system'>;
     conversations: Record<string, OptimisticConversationItem[]>;
     pinnedCases: string[];
-  }): Promise<false | void> => {
+  }) => {
     // Never persist during a teardown/hand-off reload: the pending call snapshots the
     // ending session's state, which can be a prior user's just-purged residue. The
     // beforeunload handler already cancels the pending call; this guard also covers the
@@ -178,7 +178,6 @@ export const debouncedPersist = debounce(
       log.debug('Store batched save completed', { keys: Object.keys(storageData), removedKeys: keysToRemove });
     } catch (error) {
       log.error('Store batched save failed', error);
-      return false;
     }
   },
   { wait: 1000 }
@@ -210,7 +209,7 @@ export function hydrateStore(stored: Pick<StoreState, (typeof PERSISTED_STATE_KE
   readFor = getEpoch();
 }
 
-/** Save at once what would wait its second. False: the last save failed, and the page is ahead of the store. */
+/** Save at once what would wait its second. Returns the last save: another one once something changed. */
 export const saveNow = () => (readFor === getEpoch() ? debouncedPersist.flush() : undefined);
 
 /**

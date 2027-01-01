@@ -22,7 +22,7 @@ import {
   CONVERSATION_CACHE_VERSION,
   CONVERSATION_CACHE_VERSION_KEY
 } from '../../../lib/state/store';
-import { memoryManager } from '../../../lib/utils/memory-manager';
+import { isCommittedMessage, memoryManager } from '../../../lib/utils/memory-manager';
 import { useHost } from '../../host';
 
 const log = createLogger('DataRecovery');
@@ -79,6 +79,7 @@ export function useDataRecovery(
   });
 
   useEffect(() => {
+    const shown = new Set(Object.values(useAppStore.getState().conversations).flat().map((row) => row.id));
     const loadPersistedDataWithRecovery = async () => {
       // Recovery runs across several awaits; capture the epoch so a logout during
       // recovery fences the active-case restore below (which is otherwise only
@@ -87,8 +88,8 @@ export function useDataRecovery(
       try {
         log.info('Starting persistence loading');
 
-        // Mounted again on this page: its last save lands first. Refused, it is not read over.
-        const ahead = (await saveNow()) === false;
+        const saved = saveNow(); // Mounted again on this page: its last save lands first.
+        await saved;
         log.debug('Loading data from host storage');
         // Read the persisted store-state keys (shared constant, kept in sync with
         // the write side in store.ts) plus idMappings, which is persisted from
@@ -121,6 +122,9 @@ export function useDataRecovery(
           ]);
         }
 
+        // Changed since: once more. It ends: nothing here is a change, and a reply lands whole. No await from here to the hydrate.
+        if (epoch === getEpoch() && saveNow() !== saved) return loadPersistedDataWithRecovery();
+
         log.debug('Retrieved from storage', {
           titleCount: stored.conversationTitles ? Object.keys(stored.conversationTitles).length : 0,
           conversationCount: stored.conversations ? Object.keys(stored.conversations).length : 0,
@@ -149,7 +153,7 @@ export function useDataRecovery(
           return;
         }
 
-        if (stored.idMappings && !ahead) {
+        if (stored.idMappings) {
           const mappings = stored.idMappings;
           if (mappings.optimisticToReal && mappings.realToOptimistic) {
             recoveredData.idMappings = {
@@ -166,8 +170,14 @@ export function useDataRecovery(
         // starts each session empty and in-flight/failed turns are reconciled from
         // the backend on case open.
 
+        // A turn sent since is in no save. One that was there before is not kept: the close cut it off.
+        for (const [caseId, rows] of Object.entries(useAppStore.getState().conversations)) {
+          const sent = rows.filter((row) => !shown.has(row.id) && !isCommittedMessage(row));
+          if (sent.length > 0) recoveredData.conversations[caseId] = [...(recoveredData.conversations[caseId] ?? []), ...sent];
+        }
+
         // Hydrate the Zustand store
-        if (!ahead) hydrateStore({
+        hydrateStore({
           conversationTitles: recoveredData.conversationTitles,
           titleSources: recoveredData.titleSources,
           conversations: recoveredData.conversations,
