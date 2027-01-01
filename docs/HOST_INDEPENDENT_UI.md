@@ -144,7 +144,8 @@ setApiTransport({
 For the life of the page, also while no panel is mounted, the host says each
 sign-out with `accountSignedOut(userId)`. Without it, what that account left in
 memory and in storage stays until the next panel mounts. Saying it again, or after
-another account has signed in, changes nothing of the other account's.
+another account has signed in, changes nothing of the other account's. Said late,
+after the same account has signed in again, it empties that account's open panel.
 
 The transport's `accessToken()` is for the session's user. A host that can see
 that its stored credential now belongs to someone else (another account signed

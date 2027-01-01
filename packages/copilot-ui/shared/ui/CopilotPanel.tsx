@@ -227,22 +227,24 @@ function useSignedInUser(session: WiredHost['session']): { recorded: boolean; re
   const [attempt, setAttempt] = useState(0);
   const applyHostAuthState = useAppStore((state) => state.applyHostAuthState);
 
-  // The identity can change under an open panel, or one that waits for its claim: a
-  // sign-out elsewhere, or a different account signing in. Only the host can observe that,
-  // so it reports it and the store reacts. Signing out FENCES the session before the panel
-  // unmounts, so an in-flight writer's queued continuation does not repopulate the state.
-  const reported = useCallback((user: HostUser | null) => {
-    if (user?.id !== session.user.id) endedSessions.add(session);
-    applyHostAuthState(user);
-  }, [session, applyHostAuthState]);
-  // Before the claim below, which then misses nothing that is said.
-  useLayoutEffect(() => session.subscribeAuthState(reported), [session, reported]);
-
   useLayoutEffect(() => {
     let mounted = true;
+    let open = false;
+    // The identity can change under an open panel, or one that waits for its claim. Only the
+    // host can observe that, so it reports it and the store reacts. Signing out FENCES the
+    // session before the panel unmounts, so a late writer does not repopulate the state.
+    const reported = (user: HostUser | null) => {
+      if (user?.id !== session.user.id) endedSessions.add(session);
+      // Who waits here already is nobody new, for whom the page would reload.
+      else if (!open && !endedSessions.has(session)) return;
+      applyHostAuthState(user);
+    };
+    // Before the claim, which then misses nothing that is said.
+    const unsubscribe = session.subscribeAuthState(reported);
     const record = () => {
       if (!mounted || endedSessions.has(session)) return;
       const claim = useAppStore.getState().recordSignedInUser(session);
+      open = !claim;
       if (!claim) setRecorded(session.user.id);
       else claim.then(record, (error) => {
         if (!mounted) return;
@@ -253,8 +255,8 @@ function useSignedInUser(session: WiredHost['session']): { recorded: boolean; re
     };
     setFailed(false);
     record();
-    return () => { mounted = false; };
-  }, [session, attempt, reported]);
+    return () => { mounted = false; unsubscribe(); };
+  }, [session, attempt, applyHostAuthState]);
   return { recorded: recorded === session.user.id, retry: failed ? () => setAttempt((n) => n + 1) : null };
 }
 

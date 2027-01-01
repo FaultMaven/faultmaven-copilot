@@ -57,7 +57,7 @@ export type UnloadRecord = StoredChange & { owner: string; mark: ChangeMark };
 
 /** Which change of the panel's state a save or a record holds: its page's `n`th, made `at`. */
 export type ChangeMark = { page: string; n: number; at: number };
-/** The mark of the change last saved, `at` the time it was STORED. In the same `set` as its data. */
+/** The mark of the change last saved, `at` the time it was STORED. Not in the key index: `removeStoredData` names it. */
 export const LAST_SAVE_KEY = 'faultmaven_last_save';
 
 /** Whether a change was made after what `saved` marks: in the page that saved it, or since it was stored. */
@@ -167,19 +167,19 @@ export const ownedStorage = {
   },
 
   /**
-   * A save of the panel's state and the removal of the record it replaces, in one turn of
-   * the lock. `last`: false when the page has a later change, which the record may hold.
-   * `left`: the page left this change as a record and lived on, so it is not stored over
-   * what was saved since.
+   * A save of the panel's state and the removal of the record it replaces, in one turn of the
+   * lock. The mark lands last: with it, the whole change is stored. `last`, asked then: false
+   * when the page has a later change, which the record may hold. `left`: the page left this
+   * change as a record and lived on, so it is not stored over what was saved since.
    */
-  async save(change: StoredChange, mark: ChangeMark, { last, left }: { last: boolean; left: boolean }): Promise<void> {
-    const keys = [LAST_SAVE_KEY, ...Object.keys(change.set)];
+  async save(change: StoredChange, mark: ChangeMark, { last, left }: { last: () => boolean; left: boolean }): Promise<void> {
+    const keys = Object.keys(change.set);
     await changeStore(account, keys, async (store) => {
       if (left && !isLater(mark, (await store.get([LAST_SAVE_KEY]))[LAST_SAVE_KEY])) return;
       await registerIn(store, keys);
-      await store.set({ [LAST_SAVE_KEY]: { ...mark, at: Date.now() }, ...change.set });
-      const gone = last ? [...change.remove, UNLOAD_RECORD_KEY] : change.remove;
-      if (gone.length > 0) await store.remove(gone);
+      if (change.remove.length > 0) await store.remove(change.remove);
+      await store.set({ ...change.set, [LAST_SAVE_KEY]: { ...mark, at: Date.now() } });
+      if (last()) await store.remove([UNLOAD_RECORD_KEY]);
     });
   },
 } satisfies Omit<HostStore, 'subscribe'> & Record<string, unknown>;

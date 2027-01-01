@@ -635,7 +635,8 @@ close, reports); delete is the creator's.
   - From its claim on, a page writes through `ownedStorage` only while the stored
     owner is its own; a refused write is dropped. Sign-out's removal leaves the
     store alone when the owner is another account by then; what the page holds in
-    memory is reset by every sign-out, whoever owns the store. A new field of the
+    memory, the answers in `queryClient` too, is reset by every sign-out, whoever
+    owns the store. A new field of the
     store that holds something of an account is reset in `signOutLocally` (a test
     lists the fields that stay). A context that never claims (the background
     worker, the options page) writes unchecked by owner, but under the same lock:
@@ -646,13 +647,20 @@ close, reports); delete is the creator's.
     would wait for the lock its caller holds. Use the store you were given.
   - A closing page cannot wait for a lock. It leaves its unsaved change in one
     `set` call, with its owner and its mark (`UNLOAD_RECORD_KEY`). Only a claim
-    reads it: applied if it is the claimer's and later than `LAST_SAVE_KEY`, the
-    mark every save stores with its data, and removed either way; one the store
-    refuses waits for the next claim. Never hydrate from it, and hydrate through
-    `hydrateStore`, which is no change to save. The page may live on
-    (`beforeunload` is not the end), so its save stays scheduled.
+    reads it: applied if it is the claimer's and later than `LAST_SAVE_KEY`, and
+    removed either way; one the store refuses waits for the next claim, unless it
+    is for lack of room, which the record then makes. Every save removes the
+    emptied keys, stores the rest with that mark last, and then removes the record
+    unless the page has a later change by then. Neither key is in the index:
+    `removeStoredData` names them. Never hydrate from the record, and hydrate
+    through `hydrateStore`, which is no change to save; nor is a sign-out's reset.
+    The page may live on (`beforeunload` is not the end), so its save stays
+    scheduled.
   - A host says a sign-out with `accountSignedOut(userId)` (`index.ts`): with no
-    panel mounted nobody hears `subscribeAuthState`.
+    panel mounted nobody hears `subscribeAuthState`. It is ignored only while
+    another account is the page's present one.
+  - The same user said again by `subscribeAuthState` reloads nothing, while the
+    panel waits for its claim or once it is open. After a `null` it does.
   - State in memory that outlives a session goes by the session epoch, as
     `inFlightDeltaFetches` does.
 - **Read-only open case** (`lib/cases/driver.ts`): the extension host's

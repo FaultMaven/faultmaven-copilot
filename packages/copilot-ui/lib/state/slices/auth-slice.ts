@@ -4,6 +4,7 @@ import { bumpEpoch, clearSessionEnding, isSessionEnding, markSessionEnding } fro
 import { captureStore, DATA_OWNER_KEY, exclusively, writeOnlyFor, writingFor } from '../../owned-storage';
 import { claimOwnedStorage, removeStoredData } from '../../stored-data';
 import { caseCacheManager } from '../../cache/case-cache';
+import { queryClient } from '../../api/query-client';
 import { clientSessionManager } from '../../session/client-session-manager';
 import { idMappingManager, pendingOpsManager } from '../../optimistic';
 import type { StoreState } from '../store';
@@ -127,6 +128,7 @@ export const createAuthSlice: StateCreator<StoreState, [], [], AuthSlice> = (set
     //    into the next one.
     idMappingManager.clear();
     pendingOpsManager.clear();
+    queryClient.clear();
     // Whoever owns the store by now: what these remove from it is step 4's.
     const memoryOnly = { remove: async () => {} };
     void get().clearSession(memoryOnly);

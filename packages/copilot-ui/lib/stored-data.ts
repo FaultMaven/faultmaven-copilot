@@ -103,14 +103,12 @@ async function claim(userId: string, signedIn?: () => Promise<HostUser | null>):
     if (signedIn && user?.id !== userId) throw new SignedInElsewhereError(user);
     if ((await store.get([DATA_OWNER_KEY]))[DATA_OWNER_KEY] === userId) {
       await settleUnloadRecord(store, userId).catch((error) =>
-        log.warn('Kept the unsaved changes of a closed page: the store refused them', error));
+        log.warn('Could not store the unsaved changes of a closed page', error));
       return false;
     }
     log.info('Removing what another account, or nobody recorded, left stored');
     await store.set({ [DATA_OWNER_KEY]: NO_OWNER });
     await removeStoredData(store);
-    // Here, because the page that closes cannot wait to register it.
-    await registerIn(store, [UNLOAD_RECORD_KEY]);
     await store.set({ [DATA_OWNER_KEY]: userId });
     return true;
   });
@@ -120,12 +118,17 @@ async function claim(userId: string, signedIn?: () => Promise<HostUser | null>):
 async function settleUnloadRecord(store: HostStore, userId: string): Promise<void> {
   const held = await store.get([UNLOAD_RECORD_KEY, LAST_SAVE_KEY]);
   const record = held[UNLOAD_RECORD_KEY] as UnloadRecord | undefined;
-  await registerIn(store, [UNLOAD_RECORD_KEY, LAST_SAVE_KEY, ...Object.keys(record?.set ?? {})]);
   if (!record) return;
-  if (record.owner === userId && record.mark && isLater(record.mark, held[LAST_SAVE_KEY])) {
-    // The mark last: with it stored, this is not applied again.
+  if (record.owner === userId && isLater(record.mark, held[LAST_SAVE_KEY])) {
+    await registerIn(store, Object.keys(record.set));
     await store.remove(record.remove);
-    await store.set({ ...record.set, [LAST_SAVE_KEY]: { ...record.mark, at: Date.now() } });
+    // The mark last: with it stored, this is not applied again.
+    const apply = () => store.set({ ...record.set, [LAST_SAVE_KEY]: { ...record.mark, at: Date.now() } });
+    await apply().catch(async (error) => {
+      if (!/quota/i.test(`${error}`)) throw error;
+      await store.remove([UNLOAD_RECORD_KEY]); // What it holds fits in its place.
+      await apply();
+    });
   }
   await store.remove([UNLOAD_RECORD_KEY]);
 }

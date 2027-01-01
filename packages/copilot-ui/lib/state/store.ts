@@ -9,7 +9,7 @@ import { createLogger } from '../utils/logger';
 import { idMappingManager, OptimisticConversationItem } from '../optimistic';
 import { memoryManager } from '../utils/memory-manager';
 import { isSessionEnding } from './session-epoch';
-import { leaveUnloadRecord, ownedStorage, writeOnlyFor, writingFor, type ChangeMark } from '../owned-storage';
+import { leaveUnloadRecord, ownedStorage, writeOnlyFor, type ChangeMark } from '../owned-storage';
 
 const log = createLogger('Store');
 
@@ -128,10 +128,7 @@ export const debouncedPersist = debounce(
     // millisecond window where the debounce timer could expire naturally between
     // reload() and beforeunload, making the teardown invariant independent of event
     // ordering (#164).
-    if (isSessionEnding()) {
-      unsaved = null;
-      return;
-    }
+    if (isSessionEnding()) return;
 
     try {
       const storageData: Record<string, unknown> = {};
@@ -200,13 +197,11 @@ export const debouncedPersist = debounce(
         return;
       }
 
-      await ownedStorage.save(change, mark, { last: stateToSave === unsaved, left: stateToSave === left });
+      await ownedStorage.save(change, mark, { last: () => stateToSave === unsaved, left: stateToSave === left });
       log.debug('Store batched save completed', { keys: Object.keys(storageData), removedKeys: keysToRemove });
       if (stateToSave === unsaved) unsaved = null;
     } catch (error) {
       log.error('Store batched save failed', error);
-      // Later than what landed of it, and for other pages no later than it was.
-      if (stateToSave === unsaved && unsaved.mark) { unsaved.mark = { ...unsaved.mark, n: ++changes }; left = null; }
     }
   },
   { wait: 1000 }
@@ -215,9 +210,13 @@ export const debouncedPersist = debounce(
 // Subscribe to store updates
 let previousState = useAppStore.getState();
 
+const dropUnsaved = () => { debouncedPersist.cancel(); unsaved = null; };
+
 useAppStore.subscribe((state) => {
   if (PERSISTED_STATE_KEYS.some((key) => state[key] !== previousState[key])) {
     previousState = state;
+    // A sign-out's reset, whose session's change goes too: neither is the next account's to save.
+    if (isSessionEnding()) return dropUnsaved();
     unsaved = {
       conversationTitles: state.conversationTitles,
       titleSources: state.titleSources,
@@ -231,21 +230,19 @@ useAppStore.subscribe((state) => {
 
 /** Put what is stored into the store. That is no change to save: it would pass for a later one. */
 export function hydrateStore(stored: Pick<StoreState, (typeof PERSISTED_STATE_KEYS)[number]>): void {
-  const before = unsaved;
   useAppStore.setState(stored);
-  if (before) return;
-  debouncedPersist.cancel();
-  unsaved = null;
+  dropUnsaved();
 }
 
 /**
  * For a host to say that `userId` has signed out, for the page's life: with no panel mounted
- * nobody hears `subscribeAuthState`, whose `null` does the same. Said twice, it does no
- * harm; said late, it leaves another account's panel and stored data alone. Before
- * `setHostStore` it throws nothing, and what is stored waits for the next claim.
+ * nobody hears `subscribeAuthState`, whose `null` does the same. Said twice, it does no harm;
+ * said late, it leaves another account's panel and stored data alone, but empties the panel of
+ * `userId` signed in again: an id cannot tell the two apart. Without a host store: no throw.
  */
 export function accountSignedOut(userId: string): void {
-  const here = useAppStore.getState().currentUser?.id ?? writingFor();
+  // Not `writingFor()`: that can be who signed out here last. A panel that waits claims again.
+  const here = useAppStore.getState().currentUser?.id;
   if (here && here !== userId) return;
   writeOnlyFor(userId);
   useAppStore.getState().applyHostAuthState(null);
