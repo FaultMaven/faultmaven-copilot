@@ -233,8 +233,8 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
 
   /**
    * The open case was read as archived: its messages are not kept, but for rows the server never
-   * took, and it is not the case opened next. It waits for the last opening's writes; a page an earlier
-   * request brings later is not written by the merge.
+   * took, and it is not the case opened next. It waits for the last opening's writes. A page that an earlier
+   * request brings later is not written onto fewer rows than it was asked from; one asked from the start is written.
    */
   const forgetArchived = async (caseId: string, epoch: number): Promise<void> => {
     if (opening?.caseId === caseId) await opening.writes;

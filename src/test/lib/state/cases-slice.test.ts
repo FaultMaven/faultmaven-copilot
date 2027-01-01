@@ -545,6 +545,21 @@ describe('cases-slice', () => {
       expect(ids()).toEqual(['opt_msg_q', 'opt_msg_a']);
     });
 
+    it('another opening of the case under the second request joins it: no request of its own', async () => {
+      const [first, second] = [request(), request()];
+      hold(...six);
+      const done = fetchIt();
+      hold();
+      first.land(all.slice(6));
+      await asked(2);
+      useAppStore.getState().handleCaseSelect('case-o');
+      const joined = fetchIt();
+      second.land(all);
+      expect(await Promise.all([done, joined])).toEqual([true, true]);
+      expect(offsets()).toEqual([6, 0]);
+      expect(ids()).toEqual(all.map((m) => m.message_id));
+    });
+
     it.each([
       ['the session ends under the second request', () => { bumpEpoch(); }, {}],
       ['the second request finds the case archived', (refuse: (error: unknown) => void) => {

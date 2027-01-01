@@ -203,9 +203,11 @@ took last; a live one leaves a failed turn in its place). Ask
 never took, and the last-open pointer, unless it is the open case and reads live
 by then. A fetched page is written only onto at least as many committed rows as
 its offset counted; otherwise it is asked for once more from the rows now held
-(`fetchConversationDelta`), so nothing that removes rows under a pending request
-(`forgetArchived`, the hydrate of a second mount) leaves a tail without its
-head. Nothing about being archived is stored,
+(`fetchConversationDelta`). So what removes rows under a pending request
+(`forgetArchived`, the hydrate of a second mount) no longer leaves a tail without
+its head, unless a turn of the user's own is answered before the page lands: the
+turn floor still takes that turn for the edge of a cut conversation
+(faultmaven#3689). Nothing about being archived is stored,
 so after an undo it opens as live. What no turn carried is listed as "Not sent" (`UnsentList`): the
 composer's text, paste, page and file, and what the failed operations carried.
 So both turn hooks fail the operation of a turn refused this way and do not
