@@ -50,7 +50,7 @@ export interface SessionSlice {
   refreshSession: () => Promise<string | null>;
   /** Stop the heartbeat and the ensure retries (the panel unmounted). */
   stopSessionTimers: () => void;
-  /** `store`: the one a removal under the storage lock was given (`lib/stored-data.ts`). */
+  /** `store`: where the session's keys are removed from, when not the package's own. */
   clearSession: (store?: Pick<HostStore, 'remove'>) => Promise<void>;
 }
 

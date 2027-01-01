@@ -20,7 +20,7 @@ import { setHostStore, clearHostStore } from '@faultmaven/copilot-ui/lib/host-st
 import { idMappingManager, pendingOpsManager } from '@faultmaven/copilot-ui/lib/optimistic';
 import {
   OWNED_KEYS_INDEX_KEY,
-  resetOwnedStorageIndex,
+  forgetClaim,
 } from '@faultmaven/copilot-ui/lib/owned-storage';
 import { caseCacheManager } from '@faultmaven/copilot-ui/lib/cache/case-cache';
 import { createStubHost } from '../support/host';
@@ -62,7 +62,7 @@ describe('a null auth state purges the panel', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     // Module-level, so one test's registrations would answer the next one's.
-    resetOwnedStorageIndex();
+    forgetClaim();
     stub = createStubHost(
       Object.fromEntries(Object.entries(SEEDED).map(([k, v]) => [NS + k, v])),
     );
@@ -252,7 +252,7 @@ describe('a null auth state purges the panel', () => {
       timestamp: Date.now(),
     } as never;
     stub.data[NS + OWNED_KEYS_INDEX_KEY] = ['faultmaven_case_cache'] as never;
-    resetOwnedStorageIndex();
+    forgetClaim();
 
     await signOutThroughTheHost();
 
@@ -296,7 +296,7 @@ describe('a sign-out purge outlives the store installation', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    resetOwnedStorageIndex();
+    forgetClaim();
     said = [];
     for (const level of ['warn', 'error'] as const) {
       vi.spyOn(console, level).mockImplementation((...args: unknown[]) => {

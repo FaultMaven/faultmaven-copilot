@@ -12,7 +12,7 @@ import CopilotPanel, { type InitialCase } from '@faultmaven/copilot-ui/shared/ui
 import { useAppStore, debouncedPersist, CONVERSATION_CACHE_VERSION, CONVERSATION_CACHE_VERSION_KEY } from '@faultmaven/copilot-ui/lib/state/store';
 import { clearSessionEnding, getEpoch, isSessionEnding, markSessionEnding } from '@faultmaven/copilot-ui/lib/state/session-epoch';
 import { readBackRefusedWrite } from '@faultmaven/copilot-ui/lib/state/write-refused';
-import { resetOwnedStorageIndex } from '@faultmaven/copilot-ui/lib/owned-storage';
+import { forgetClaim } from '@faultmaven/copilot-ui/lib/owned-storage';
 import { setApiTransport } from '@faultmaven/copilot-ui/lib/api/transport';
 import { setHostStore } from '@faultmaven/copilot-ui/lib/host-store';
 import type { HostUser, WiredHost } from '@faultmaven/copilot-ui/shared/host';
@@ -51,7 +51,7 @@ const viewer = () => useAppStore.getState().currentUser?.id;
 
 beforeEach(() => {
   vi.clearAllMocks();
-  resetOwnedStorageIndex();
+  forgetClaim();
   clearSessionEnding();
   row = { ...ROW };
   reload = vi.fn();

@@ -20,6 +20,7 @@ const {
   logoutAuth,
   messageListeners,
   capturedSignOut,
+  handed,
   getAuthConfig,
   localSignIn,
   localRegister,
@@ -57,6 +58,8 @@ const {
     detectExtensionReload: vi.fn().mockResolvedValue(false),
     logoutAuth: vi.fn(),
     messageListeners: [] as ((msg: any) => void)[],
+    /** The session the entry handed to the panel. */
+    handed: { session: null as any },
     capturedSignOut: { current: (_fn: (() => Promise<void>) | null) => {} },
     // Self-defaulting: `vi.clearAllMocks()` clears calls, not implementations,
     // so a describe that never stages a config still gets one. A bare `vi.fn()`
@@ -120,6 +123,7 @@ vi.mock('../../extension/auth/local-auth-client', () => ({
 vi.mock('@faultmaven/copilot-ui/shared/ui/CopilotPanel', () => ({
   default: ({ host, readOnly }: any) => {
     capturedSignOut.current(host.session.signOut);
+    handed.session = host.session;
     return <div data-testid="panel-probe" data-readonly={String(readOnly)} />;
   },
 }));
@@ -264,6 +268,23 @@ describe('ExtensionApp — the gate above the shared panel', () => {
     expect(screen.queryByTestId('panel-probe')).toBeNull();
   });
 
+  it('hands the panel a session that says who is signed in by the stored row, before that sign-in is complete', async () => {
+    authState.isAuthenticated = true;
+    b.storage.local.get.mockResolvedValue({ hasCompletedFirstRun: true });
+    capsFetch.mockResolvedValue({ dashboardUrl: 'https://app.faultmaven.ai' });
+    detectExtensionReload.mockResolvedValue(false);
+    renderApp();
+    await screen.findByTestId('panel-probe');
+
+    // Another account's row, and the data still the former one's.
+    b.storage.local.get.mockResolvedValue({ authState: { user: { user_id: 'u2', username: 'other', roles: ['user'] } }, faultmaven_data_owner_id: 'u1' });
+    expect(await handed.session.signedInUser()).toMatchObject({ id: 'u2', username: 'other' });
+    b.storage.local.get.mockResolvedValue({});
+    expect(await handed.session.signedInUser()).toBeNull();
+    b.storage.local.get.mockRejectedValue(new Error('storage is broken'));
+    await expect(handed.session.signedInUser()).rejects.toThrow('storage is broken');
+  });
+
   it('mounts the panel once recovery has settled', async () => {
     authState.isAuthenticated = true;
     b.storage.local.get.mockResolvedValue({ hasCompletedFirstRun: true });
@@ -276,6 +297,7 @@ describe('ExtensionApp — the gate above the shared panel', () => {
     renderApp();
 
     expect(await screen.findByTestId('panel-probe')).toBeInTheDocument();
+    expect(mockPM.recoverConversationsFromBackend).toHaveBeenCalledWith('u1');
   });
 
   /**

@@ -15,7 +15,7 @@ import { setHostStore, clearHostStore } from '@faultmaven/copilot-ui/lib/host-st
 import {
   ownedStorage,
   purgeOwnedStorage,
-  resetOwnedStorageIndex,
+  forgetClaim,
   OWNED_KEYS_INDEX_KEY,
 } from '@faultmaven/copilot-ui/lib/owned-storage';
 import type { StoredValue } from '@faultmaven/copilot-ui/shared/host';
@@ -51,7 +51,7 @@ function stubStore() {
 
 beforeEach(() => {
   clearHostStore();
-  resetOwnedStorageIndex();
+  forgetClaim();
 });
 
 describe('the package writes through one door', () => {

@@ -144,6 +144,8 @@ export function createStubHost(
     signOut,
     onUnauthorized,
     subscribeAuthState,
+    // Of the session it is asked on, so that a copy for somebody else answers for them.
+    async signedInUser() { return this.user; },
   };
 
   const apiUrl = vi.fn(async () => 'http://localhost:8090');

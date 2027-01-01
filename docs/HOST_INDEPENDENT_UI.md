@@ -87,6 +87,12 @@ answers from its own auth layer, because another tab signing out is a real event
 on a web page. The panel records `session.user` in its store as it mounts, so a
 host does not; a session reported ended is not recorded again.
 
+`signedInUser()` answers the same question when the panel asks it: before it makes
+the stored data its account's, which removes another account's. The host reads
+its stored credential and nothing else: no request, and no wait for the package,
+which holds its storage lock meanwhile. `null` is nobody, or somebody the host does
+not move the panel to; a storage that cannot be read rejects.
+
 ### The two module singletons
 
 The Zustand store, its slices, the session machinery and the request path are
@@ -134,6 +140,11 @@ setApiTransport({
 
 <CopilotPanel host={{ ...capabilities, session }} />
 ```
+
+For the life of the page, also while no panel is mounted, the host says each
+sign-out with `accountSignedOut(userId)`. Without it, what that account left in
+memory and in storage stays until the next panel mounts. Saying it again, or after
+another account has signed in, changes nothing of the other account's.
 
 The transport's `accessToken()` is for the session's user. A host that can see
 that its stored credential now belongs to someone else (another account signed

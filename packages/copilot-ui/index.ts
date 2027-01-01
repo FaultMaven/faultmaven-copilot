@@ -74,6 +74,9 @@ export { setHostEndpoints, getHostEndpoints, clearHostEndpoints } from './lib/ho
 export { setApiTransport, getApiTransport, clearApiTransport, hasApiTransport } from './lib/api/transport';
 export type { ApiTransport } from './lib/api/transport';
 
+/** The host's word that an account has signed out, with or without a panel mounted. */
+export { accountSignedOut } from './lib/state/store';
+
 /**
  * WHICH keys a FaultMaven session occupies — and therefore what ending one
  * clears.

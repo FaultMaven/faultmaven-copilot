@@ -22,16 +22,16 @@ import { createLogger } from '@faultmaven/copilot-ui/lib/utils/logger';
 const log = createLogger('ExtensionReloadRecovery');
 
 /**
- * @param enabled whether a session exists yet. Recovery talks to the backend,
- *   so it cannot run before there is a credential to talk with.
+ * @param userId the signed-in user, once there is one: recovery talks to the backend, and
+ *   stores what it read as this user's.
  * @returns whether recovery is in flight.
  */
-export function useExtensionReloadRecovery(enabled: boolean): boolean {
+export function useExtensionReloadRecovery(userId: string | undefined): boolean {
   const [isRecovering, setIsRecovering] = useState(false);
   const [settled, setSettled] = useState(false);
 
   useEffect(() => {
-    if (!enabled || settled) return;
+    if (!userId || settled) return;
     let cancelled = false;
 
     (async () => {
@@ -46,7 +46,7 @@ export function useExtensionReloadRecovery(enabled: boolean): boolean {
         log.info('Extension reload detected - starting conversation recovery');
         if (!cancelled) setIsRecovering(true);
 
-        const result = await PersistenceManager.recoverConversationsFromBackend();
+        const result = await PersistenceManager.recoverConversationsFromBackend(userId);
         if (result.success) {
           log.info('Conversation recovery successful', {
             cases: result.recoveredCases,
@@ -73,7 +73,7 @@ export function useExtensionReloadRecovery(enabled: boolean): boolean {
     return () => {
       cancelled = true;
     };
-  }, [enabled, settled]);
+  }, [userId, settled]);
 
   return isRecovering;
 }

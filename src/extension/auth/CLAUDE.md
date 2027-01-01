@@ -65,6 +65,12 @@ before the panel subscribed (the startup gap) is not missed (#350). It never
 reports on the row alone: the row lands before the purge, and re-scoping then
 would hydrate the previous user's residue.
 
+`readSignedInUser` does answer from the row alone. The panel asks it before it
+claims the stored data (`session.signedInUser()`): in the startup gap the owner can
+be the new user already, and a claim for the former one would remove their data. A
+row of somebody else is enough to stop that claim, and the reload that follows
+claims for them, so nobody's residue is read.
+
 ## Auth teardown — who DECIDES, who REPORTS, who ENDS
 
 **One verdict.** `TokenManager.assess()` is the only code that rules on a
@@ -223,7 +229,7 @@ maps it so startup reads storage once.
 What `clearAllAuthData()` does **not** cover: persisted conversations, titles,
 pinned cases and the resumable client id are purged by
 `auth-slice.signOutLocally()` in the package, which needs a **mounted panel** to
-observe the `authState` change. With none mounted they stay until the next
+observe the `authState` change (or a host that calls `accountSignedOut`; this one does not). With none mounted they stay until the next
 sign-in (`enforceUserDataScope`) or panel, whose claim removes them unless they
 are that same user's (`packages/copilot-ui/CLAUDE.md`, "Whose the stored data is").
 

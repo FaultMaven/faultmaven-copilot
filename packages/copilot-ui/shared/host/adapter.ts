@@ -219,6 +219,15 @@ export interface HostSession {
    * does, so the caller needs no branch for the difference.
    */
   subscribeAuthState(onChange: (user: HostUser | null) => void): () => void;
+
+  /**
+   * Who is signed in NOW, by the stored credential. `null` for nobody, and for somebody
+   * this host does not move the panel to. Asked before the panel makes the stored data
+   * `user`'s, which removes another account's; anybody but `user` is then taken as said
+   * by `subscribeAuthState`. Asked under the storage lock: answer from storage alone, with
+   * no request and no wait for the package, and reject when it cannot be read.
+   */
+  signedInUser(): Promise<HostUser | null>;
 }
 
 /**

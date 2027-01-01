@@ -84,6 +84,9 @@ describe('PersistenceManager', () => {
   });
 
   describe('recoverConversationsFromBackend', () => {
+    // What is stored is user1's: a recovery stores for its own user alone.
+    beforeEach(() => { mockBrowser.storage.local.get.mockResolvedValue({ faultmaven_data_owner_id: 'user1' }); });
+
     it('does not recover placeholder titles into the store (fm#1069)', async () => {
       // Recovery used to copy EVERY backend title into conversationTitles with
       // source 'backend'. Because the store wins in selectCaseTitle, a recovered
@@ -109,7 +112,7 @@ describe('PersistenceManager', () => {
         { ...base, case_id: 'untitled', title: '' }
       ]);
 
-      await PersistenceManager.recoverConversationsFromBackend();
+      await PersistenceManager.recoverConversationsFromBackend('user1');
 
       const saved = mockBrowser.storage.local.set.mock.calls
         .map(([arg]: any[]) => arg)
@@ -155,7 +158,7 @@ describe('PersistenceManager', () => {
       vi.mocked(getUserCases).mockResolvedValue(mockCases);
       // Note: getCaseConversation is NOT called in new lazy-loading strategy
 
-      const result = await PersistenceManager.recoverConversationsFromBackend();
+      const result = await PersistenceManager.recoverConversationsFromBackend('user1');
 
       expect(result.success).toBe(true);
       expect(result.recoveredCases).toBe(2);
@@ -188,7 +191,7 @@ describe('PersistenceManager', () => {
     it('should handle empty cases list', async () => {
       vi.mocked(getUserCases).mockResolvedValue([]);
 
-      const result = await PersistenceManager.recoverConversationsFromBackend();
+      const result = await PersistenceManager.recoverConversationsFromBackend('user1');
 
       expect(result.success).toBe(true);
       expect(result.recoveredCases).toBe(0);
@@ -198,7 +201,7 @@ describe('PersistenceManager', () => {
     it('should handle API errors gracefully', async () => {
       vi.mocked(getUserCases).mockRejectedValue(new Error('API Error'));
 
-      const result = await PersistenceManager.recoverConversationsFromBackend();
+      const result = await PersistenceManager.recoverConversationsFromBackend('user1');
 
       expect(result.success).toBe(false);
       expect(result.errors).toContain('Recovery failed: API Error');
@@ -238,7 +241,7 @@ describe('PersistenceManager', () => {
       vi.mocked(getUserCases).mockResolvedValue(mockCases);
       // Note: getCaseConversation is NOT called in new strategy
 
-      const result = await PersistenceManager.recoverConversationsFromBackend();
+      const result = await PersistenceManager.recoverConversationsFromBackend('user1');
 
       expect(result.success).toBe(true);
       expect(result.recoveredCases).toBe(2); // Both case metadata recovered

@@ -444,7 +444,9 @@ describe('the session slice: its timers and its owner', () => {
   it("drops a dead heartbeat's session under the session lock", async () => {
     let held = false;
     let tail: Promise<unknown> = Promise.resolve();
-    const request = vi.fn((_name: string, _opts: unknown, task: () => Promise<unknown>) => {
+    const request = vi.fn((name: string, _opts: unknown, task: () => Promise<unknown>) => {
+      // The storage lock is another lock, taken inside this one.
+      if (name === 'faultmaven-owned-storage') return task();
       const run = tail.then(async () => {
         held = true;
         try {

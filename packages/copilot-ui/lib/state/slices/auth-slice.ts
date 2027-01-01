@@ -4,6 +4,7 @@ import { bumpEpoch, clearSessionEnding, isSessionEnding, markSessionEnding } fro
 import { captureStore, DATA_OWNER_KEY, exclusively, writeOnlyFor, writingFor } from '../../owned-storage';
 import { claimOwnedStorage, removeStoredData } from '../../stored-data';
 import { caseCacheManager } from '../../cache/case-cache';
+import { clientSessionManager } from '../../session/client-session-manager';
 import { idMappingManager, pendingOpsManager } from '../../optimistic';
 import type { StoreState } from '../store';
 import type { HostSession, HostUser } from '../../../shared/host';
@@ -54,9 +55,10 @@ export interface AuthSlice {
    * The session whose panel is being mounted. Never reloads. A session new to the page
    * first claims the stored data for its user, also for the user the store holds
    * already: another tab may have changed whose it is. Returns that claim: ask again
-   * after it. It rejects when what another account left could not be removed.
+   * after it. It rejects when what another account left could not be removed, and with
+   * `SignedInElsewhereError` when the host has somebody else signed in, or nobody.
    */
-  recordSignedInUser: (session: Pick<HostSession, 'user'>) => Promise<void> | null;
+  recordSignedInUser: (session: Pick<HostSession, 'user' | 'signedInUser'>) => Promise<void> | null;
   /**
    * The identity CHANGED somewhere else. Fences the session on a sign-out and
    * reloads on an identity switch; see `shouldReloadOnAuthChange`.
@@ -125,6 +127,10 @@ export const createAuthSlice: StateCreator<StoreState, [], [], AuthSlice> = (set
     //    into the next one.
     idMappingManager.clear();
     pendingOpsManager.clear();
+    // Whoever owns the store by now: what these remove from it is step 4's.
+    const memoryOnly = { remove: async () => {} };
+    void get().clearSession(memoryOnly);
+    void clientSessionManager.clearClientId(memoryOnly);
     set({
       currentUser: null,
       conversations: {},
@@ -137,10 +143,14 @@ export const createAuthSlice: StateCreator<StoreState, [], [], AuthSlice> = (set
       archivedCaseIds: {},
       activeCaseId: null,
       activeCase: null,
+      goneCaseNotice: null,
       hasUnsavedNewChat: true,
+      viewingDocument: null,
+      isDocumentModalOpen: false,
+      sidebarCollapsed: false,
     });
 
-    // 4. Persisted, and the heartbeat with it.
+    // 4. Persisted.
     if (!store) {
       // Nothing to purge THROUGH. Said once, at error level, rather than four
       // times from four failing steps: the in-memory teardown above has
@@ -159,10 +169,9 @@ export const createAuthSlice: StateCreator<StoreState, [], [], AuthSlice> = (set
       const owner = await store.get([DATA_OWNER_KEY]).then((held) => held[DATA_OWNER_KEY], () => undefined);
       if (owner && leaving && owner !== leaving) {
         log.info('Signed out: the stored data is another account\'s by now, and stays');
-        return get().clearSession({ remove: async () => {} });
+        return;
       }
-      // `clearSession` stops the keep-alive interval as well as clearing the session keys.
-      await removeStoredData(store, (removing) => get().clearSession(removing));
+      await removeStoredData(store);
       log.info('Signed out: persisted state and in-memory state cleared');
     }).catch((error) => log.warn('Could not remove everything stored at the sign-out', error));
   };
@@ -191,9 +200,10 @@ export const createAuthSlice: StateCreator<StoreState, [], [], AuthSlice> = (set
         // meanwhile waits for the claim, and is dropped if it fails. Not on a page
         // that is about to reload for this user: its memory is still the former one's.
         if (prior?.id !== user.id || !isSessionEnding()) writeOnlyFor(user.id);
-        const claim = claimOwnedStorage(user.id);
+        const claim = claimOwnedStorage(user.id, () => session.signedInUser());
+        const round = claimed; // Another once somebody left: then this is claimed again.
         return claim.then((removed) => {
-          claimed.add(session);
+          round.add(session);
           // What the session before left in flight is not this one's.
           if (removed && fencedFor !== claim) bumpEpoch();
           fencedFor = claim;
@@ -210,8 +220,8 @@ export const createAuthSlice: StateCreator<StoreState, [], [], AuthSlice> = (set
         return;
       }
 
+      // Said twice, the second changes nothing: a reload the first began stays begun.
       const priorUser = get().currentUser;
-      clearSessionEnding();
       set({ currentUser: user });
 
       if (shouldReloadOnAuthChange(priorUser, user) && typeof window !== 'undefined') {

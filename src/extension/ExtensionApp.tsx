@@ -30,7 +30,7 @@ import { authManager } from './auth/auth-manager';
 import { logoutAuth } from './auth/auth-service';
 import { installExtensionTransport } from './host';
 import { EventBus, isSignedInBroadcast, type AuthStateChangedEvent } from './messaging';
-import { readCompletedSignIn, subscribeExtensionAuthState } from './host/auth-state';
+import { readCompletedSignIn, readSignedInUser, subscribeExtensionAuthState } from './host/auth-state';
 import { useExtensionReloadRecovery } from './useExtensionReloadRecovery';
 import { createLogger } from '@faultmaven/copilot-ui/lib/utils/logger';
 import { AuthScreen } from './components/AuthScreen';
@@ -212,6 +212,7 @@ export function ExtensionApp() {
       // extension's own transports, both meaning the same thing, and neither
       // named on the other side of the boundary. What crosses is the fact: who
       // is signed in now, or nobody.
+      signedInUser: async () => toHostUser(await readSignedInUser()),
       subscribeAuthState: (onChange) => subscribeExtensionAuthState(toHostUser, onChange),
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -247,7 +248,7 @@ export function ExtensionApp() {
   // it with. It runs BEFORE the panel mounts, which is the order the shared hook
   // used to run it in when it did both jobs: recovery writes storage, hydration
   // reads it, and racing them would hydrate the pre-recovery state.
-  const isRecovering = useExtensionReloadRecovery(Boolean(session));
+  const isRecovering = useExtensionReloadRecovery(session?.user.id);
 
   /**
    * Somebody is now signed in — re-enter the panel against the new identity.

@@ -6,7 +6,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { enforceUserDataScope } from '../../../extension/auth/user-scope';
 import { LocalAuthClient } from '../../../extension/auth/local-auth-client';
-import { resetOwnedStorageIndex } from '@faultmaven/copilot-ui/lib/owned-storage';
+import { forgetClaim } from '@faultmaven/copilot-ui/lib/owned-storage';
 import { setHostStore } from '@faultmaven/copilot-ui/lib/host-store';
 import { sharedStore } from '../../support/shared-store';
 
@@ -30,7 +30,7 @@ const stage = (seed: Record<string, unknown>) => {
 };
 const left = () => { const { faultmaven_owned_keys: _index, ...rest } = profile.data(); return rest; };
 
-beforeEach(() => resetOwnedStorageIndex());
+beforeEach(() => forgetClaim());
 
 describe('enforceUserDataScope (#144 user-isolation)', () => {
   it.each([

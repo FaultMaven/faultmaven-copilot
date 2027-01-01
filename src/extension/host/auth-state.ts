@@ -75,6 +75,12 @@ export function subscribeExtensionAuthState(
   };
 }
 
+/** The stored session row's user, complete sign-in or not: the row lands before its sign-in's own claim. */
+export async function readSignedInUser(): Promise<BroadcastUser | null> {
+  const row = (await extensionStore.get([AUTH_STATE_KEY]))[AUTH_STATE_KEY] as { user?: BroadcastUser } | undefined;
+  return row?.user ?? null;
+}
+
 /**
  * The user whose sign-in is COMPLETE in storage, or `null`.
  *

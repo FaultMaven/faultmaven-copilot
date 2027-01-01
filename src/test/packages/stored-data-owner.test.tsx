@@ -10,13 +10,14 @@ import React, { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import CopilotPanel, { type InitialCase } from '@faultmaven/copilot-ui/shared/ui/CopilotPanel';
-import { CONVERSATION_CACHE_VERSION, debouncedPersist, useAppStore } from '@faultmaven/copilot-ui/lib/state/store';
+import { accountSignedOut, CONVERSATION_CACHE_VERSION, debouncedPersist, useAppStore } from '@faultmaven/copilot-ui/lib/state/store';
 import { clearSessionEnding, markSessionEnding } from '@faultmaven/copilot-ui/lib/state/session-epoch';
-import { ownedStorage, resetOwnedStorageIndex } from '@faultmaven/copilot-ui/lib/owned-storage';
+import { ownedStorage, forgetClaim } from '@faultmaven/copilot-ui/lib/owned-storage';
 import { claimOwnedStorage } from '@faultmaven/copilot-ui/lib/stored-data';
 import { clientSessionManager } from '@faultmaven/copilot-ui/lib/session/client-session-manager';
 import { setApiTransport } from '@faultmaven/copilot-ui/lib/api/transport';
-import { setHostStore } from '@faultmaven/copilot-ui/lib/host-store';
+import { clearHostStore, setHostStore } from '@faultmaven/copilot-ui/lib/host-store';
+import { PersistenceManager } from '@faultmaven/copilot-ui/lib/utils/persistence-manager';
 import type { HostUser, WiredHost } from '@faultmaven/copilot-ui/shared/host';
 import { createStubHost } from '../support/host';
 import { installWebLocks, sharedStore, type Op } from '../support/shared-store';
@@ -45,8 +46,10 @@ const stored = (user: string, text: string) => ({
   conversationTitles: { 'case-a': text }, pinnedCases: ['case-a'], faultmaven_current_case: 'case-a',
   sessionId: `s-${user}`, sessionUserId: user, clientId: `c-${user}`, faultmaven_client_id: `f-${user}`,
   faultmaven_case_cache: { cases: [{ case_id: 'case-a', title: text }], timestamp: Date.now(), version: 0 },
-  faultmaven_owned_keys: ['conversations', 'conversationTitles', 'faultmaven_case_cache'],
+  faultmaven_owned_keys: ['conversations', 'conversationCacheVersion', 'conversationTitles', 'faultmaven_case_cache'],
 });
+const ROW = { case_id: 'case-a', title: ALICES, state: 'investigating', user_id: 'alice', driver_id: 'alice', enterprise_id: 'e1',
+  created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' };
 /** The extension's own, which nothing here may remove. */
 const HOSTS = { hasCompletedFirstRun: true, apiBaseUrl: 'https://fm.internal.example', access_token: 't' };
 const wire = (status: number, body: unknown) => ({ ok: status < 300, status, statusText: '', headers: new Headers(), json: async () => body });
@@ -78,7 +81,7 @@ const openTab = async (user: HostUser) => {
   const { useAppStore: app, debouncedPersist: save } = await import('@faultmaven/copilot-ui/lib/state/store');
   install(tabs.store);
   const signIn = async (as: HostUser) => {
-    const session = { user: as };
+    const session = { user: as, signedInUser: async () => as };
     await app.getState().recordSignedInUser(session);
     app.getState().recordSignedInUser(session);
   };
@@ -89,7 +92,7 @@ const unload = () => window.dispatchEvent(new Event('beforeunload'));
 
 beforeEach(() => {
   vi.clearAllMocks();
-  resetOwnedStorageIndex();
+  forgetClaim();
   clearSessionEnding();
   removeWebLocks = installWebLocks();
   rejections = [];
@@ -252,6 +255,260 @@ describe('the claim', () => {
   });
 });
 
+describe('a host that has somebody else signed in by now', () => {
+  const location = window.location;
+  const reload = vi.fn();
+  beforeEach(() => { Object.defineProperty(window, 'location', { configurable: true, value: { href: 'https://example.com', reload } }); });
+  afterEach(() => { Object.defineProperty(window, 'location', { configurable: true, value: location }); });
+  /** A panel for Alice, whose host answers `now` when it is asked who is signed in. */
+  const mountStale = async (now: { user: HostUser | null }) => {
+    const host = hostOf(ALICE);
+    render(<CopilotPanel host={{ ...host, session: { ...host.session, signedInUser: async () => now.user } }} />);
+    await settle();
+  };
+
+  it.each([['says who', BOB, 1], ['says only that it is not she', null, 0]] as const)(
+    'at the mount, and %s: what the new account stored stands', async (_how, user, reloads) => {
+      stage('chrome.storage', stored('bob', BOBS));
+      const before = tabs.data();
+      await mountStale({ user });
+      expect(tabs.data()).toEqual(before);
+      expect(screen.queryByTestId('list')).toBeNull();
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(reload).toHaveBeenCalledTimes(reloads);
+      expect(fetchWithTimeout).not.toHaveBeenCalled();
+    });
+
+  it('and says so twice: the reload that the first began stays begun, and nothing is saved', async () => {
+    stage('chrome.storage', stored('alice', ALICES));
+    await mount(ALICE);
+    act(() => useAppStore.setState({ conversationTitles: { 'case-a': `${ALICES}, renamed` } }));
+    await claimOwnedStorage('bob');
+    await act(async () => { stub.authStateChanged(BOB); stub.authStateChanged(BOB); });
+    unload();
+    await settle();
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(tabs.data())).not.toContain(ALICES);
+  });
+
+  it('at Try again: what the new account stored stands', async () => {
+    stage('chrome.storage', stored('carol', BOBS));
+    tabs.browser.at = (op) => { if (op.kind === 'remove') throw new Error('no'); };
+    const now: { user: HostUser | null } = { user: ALICE };
+    await mountStale(now);
+    tabs.browser.at = () => {};
+    await claimOwnedStorage('bob');
+    tabs.put(stored('bob', BOBS));
+    now.user = BOB;
+    const before = tabs.data();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await settle();
+    expect(tabs.data()).toEqual(before);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('signed in right after the answer: the stored data ends as the new account\'s, and the panel is told', async () => {
+    stage('chrome.storage', stored('alice', ALICES));
+    let signIn: Promise<unknown> | undefined;
+    const host = hostOf(ALICE);
+    const signedInUser = async () => {
+      signIn = claimOwnedStorage('bob').then(() => stub.authStateChanged(BOB));
+      return ALICE;
+    };
+    render(<CopilotPanel host={{ ...host, session: { ...host.session, signedInUser } }} />);
+    await settle();
+    await act(async () => { await signIn; });
+    expect(tabs.data()[OWNER]).toBe('bob');
+    expect(JSON.stringify(tabs.data())).not.toContain(ALICES);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('signed in while the panel waits for its claim: the former session does not end the new one', async () => {
+    stage('chrome.storage', stored('alice', ALICES));
+    let go = () => {};
+    const held = new Promise<void>((resolve) => { go = resolve; });
+    tabs.browser.at = () => held;
+    await mountStale({ user: ALICE });
+    await act(async () => { stub.authStateChanged(BOB); go(); });
+    await settle();
+    expect(screen.queryByTestId('list')).toBeNull();
+    expect(useAppStore.getState().currentUser?.id).toBe('bob');
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('who signs out while the panel waits for its claim: nothing mounts', async () => {
+    stage('chrome.storage', stored('alice', ALICES));
+    let go = () => {};
+    const held = new Promise<void>((resolve) => { go = resolve; });
+    tabs.browser.at = () => held;
+    await mountStale({ user: ALICE });
+    await act(async () => { stub.authStateChanged(null); go(); });
+    await settle();
+    expect(screen.queryByTestId('list')).toBeNull();
+    expect(JSON.stringify(tabs.data())).not.toContain(ALICES);
+  });
+});
+
+describe('a sign-out', () => {
+  /** What no account put there, or nobody can tell whose it was. */
+  const STAYS = ['activeTab', 'hasCompletedFirstRun', 'capabilities', 'initializingCapabilities', 'capabilitiesError', 'refreshSessions'];
+
+  it('leaves no field of the page\'s state as the account had it, whoever owns the store by now', async () => {
+    for (const owner of ['alice', 'bob']) {
+      stage('chrome.storage', stored(owner, BOBS));
+      const fields = Object.entries(useAppStore.getInitialState()).filter(([, value]) => typeof value !== 'function').map(([key]) => key);
+      useAppStore.setState({ ...Object.fromEntries(fields.map((key) => [key, 'of Alice'])), currentUser: ALICE } as never);
+      useAppStore.getState().applyHostAuthState(null);
+      await settle();
+      const state = useAppStore.getState() as unknown as Record<string, unknown>;
+      expect(fields.filter((key) => state[key] === 'of Alice').sort()).toEqual([...STAYS].sort());
+      expect(tabs.data().conversationTitles).toEqual(owner === 'bob' ? { 'case-a': BOBS } : undefined);
+      useAppStore.setState(useAppStore.getInitialState());
+    }
+  });
+
+  it('with the store another account\'s by now: the next one on this page does not send the client id', async () => {
+    stage('chrome.storage', { [OWNER]: 'alice', faultmaven_client_id: 'f-alice' });
+    const view = await mount(ALICE);
+    expect(JSON.stringify(requests('/api/v1/sessions'))).toContain('f-alice');
+    await openTab(BOB);
+    await act(async () => { stub.authStateChanged(null); });
+    view.unmount();
+    fetchWithTimeout.mockClear();
+    await mount(BOB);
+    expect(requests('/api/v1/sessions')).toHaveLength(1);
+    expect(JSON.stringify(requests('/api/v1/sessions'))).not.toContain('f-alice');
+  });
+
+  it('while the client id is being read, with the store another account\'s by then: it does not come back', async () => {
+    stage('chrome.storage', { [OWNER]: 'alice', faultmaven_client_id: 'f-alice' });
+    useAppStore.setState({ currentUser: ALICE });
+    let go = () => {};
+    const held = new Promise<void>((resolve) => { go = resolve; });
+    const get = tabs.store.get;
+    vi.spyOn(tabs.store, 'get').mockImplementationOnce(async (keys) => { const read = await get(keys); await held; return read; });
+    const reading = clientSessionManager.getOrCreateClientId();
+    await openTab(BOB);
+    useAppStore.getState().applyHostAuthState(null);
+    await settle();
+    go();
+    expect(await reading).toBe('f-alice');
+    expect(await clientSessionManager.getOrCreateClientId()).not.toBe('f-alice');
+  });
+
+  it('a runbook asked for before it and answered after it is not opened', async () => {
+    stage('chrome.storage', { [OWNER]: 'alice' });
+    const routed = fetchWithTimeout.getMockImplementation()!;
+    let answer = () => {};
+    fetchWithTimeout.mockImplementation((url: string, init?: { body?: string }) => {
+      if (url.includes('/knowledge/documents/')) return new Promise((resolve) => { answer = () => resolve(wire(200, { document_id: 'd', title: ALICES })); });
+      if (url.endsWith('/cases/case-a')) return wire(200, ROW);
+      if (!url.includes('/messages')) return routed(url, init);
+      return wire(200, { total_count: 1, messages: [{ message_id: 'm1', role: 'assistant', content: 'Done.', created_at: '2026-09-01T08:00:00Z', turn_number: 1,
+        sources: [{ type: 'knowledge_base', content: 'Steps', confidence: 0.8, metadata: { document_id: 'd', title: 'Runbook' } }] }] });
+    });
+    await mount(ALICE, { kind: 'existing', caseId: 'case-a' });
+    fireEvent.click(screen.getByRole('button', { name: /Open runbook/ }));
+    await settle();
+    await act(async () => { stub.authStateChanged(null); answer(); });
+    await settle();
+    expect(useAppStore.getState()).toMatchObject({ viewingDocument: null, isDocumentModalOpen: false });
+  });
+});
+
+describe('a sign-out that the host says itself', () => {
+  it('with no panel mounted: what the former panel left in memory and in the store goes', async () => {
+    stage('chrome.storage', stored('alice', ALICES));
+    (await mount(ALICE)).unmount();
+    act(() => { accountSignedOut('alice'); accountSignedOut('alice'); });
+    await settle();
+    expect(everywhere()).not.toContain(ALICES);
+    expect(useAppStore.getState().currentUser).toBeNull();
+    expect(Object.keys(tabs.data()).sort()).toEqual([...Object.keys(HOSTS), OWNER].sort());
+
+    await mount(ALICE);
+    expect(screen.getByTestId('list')).toBeInTheDocument();
+  });
+
+  it('beside a mounted panel that hears it too: the same, once', async () => {
+    stage('chrome.storage', stored('alice', ALICES));
+    const view = await mount(ALICE);
+    await act(async () => { stub.authStateChanged(null); accountSignedOut('alice'); });
+    view.unmount();
+    await settle();
+    expect(everywhere()).not.toContain(ALICES);
+    await mount(BOB);
+    expect(tabs.data()[OWNER]).toBe('bob');
+  });
+
+  it('while a panel waits for its claim: it does not open', async () => {
+    stage('chrome.storage', stored('alice', ALICES));
+    let go = () => {};
+    const held = new Promise<void>((resolve) => { go = resolve; });
+    let waiting = false;
+    tabs.browser.at = (op) => { if (!waiting && op.keys.includes(OWNER)) { waiting = true; return held; } };
+    const host = hostOf(ALICE);
+    let user: HostUser | null = ALICE;
+    render(<CopilotPanel host={{ ...host, session: { ...host.session, signedInUser: async () => user } }} />);
+    await settle();
+    await act(async () => { user = null; accountSignedOut('alice'); go(); });
+    await settle();
+    expect(waiting).toBe(true);
+    expect(screen.queryByTestId('list')).toBeNull();
+    expect(everywhere()).not.toContain(ALICES);
+  });
+
+  it('before any store is installed: throws nothing', async () => {
+    clearHostStore();
+    expect(() => accountSignedOut('alice')).not.toThrow();
+    await settle();
+  });
+
+  it.each(['the next account\'s panel is open', 'its panel has closed', 'it signed in from another tab', 'no panel was ever here'])(
+    'late, when %s: nothing of the next account goes', async (when) => {
+      stage('chrome.storage', when === 'it signed in from another tab' ? stored('alice', ALICES) : stored('bob', BOBS));
+      if (when !== 'no panel was ever here') {
+        const view = await mount(when === 'it signed in from another tab' ? ALICE : BOB);
+        if (when === 'its panel has closed') view.unmount();
+      }
+      if (when === 'it signed in from another tab') {
+        await claimOwnedStorage('bob');
+        tabs.put(stored('bob', BOBS));
+      }
+      const before = tabs.data();
+      act(() => accountSignedOut('alice'));
+      await settle();
+      expect(tabs.data()).toEqual(before);
+      if (when === 'the next account\'s panel is open') expect(screen.getByTestId('list')).toHaveTextContent(BOBS);
+    });
+});
+
+describe('what was fetched for an account', () => {
+  it.each(['alice', 'bob'])('by a recovery that ends with %s the owner is stored for Alice alone', async (owner) => {
+    stage('chrome.storage', { [OWNER]: 'alice' });
+    let answer = () => {};
+    fetchWithTimeout.mockImplementation(() => new Promise((resolve) => {
+      answer = () => resolve(wire(200, { cases: [ROW], total_count: 1 }));
+    }));
+    const recovery = PersistenceManager.recoverConversationsFromBackend('alice');
+    await settle();
+    await claimOwnedStorage(owner);
+    answer();
+    expect(await recovery).toMatchObject({ success: true, recoveredCases: 1, errors: [] });
+    expect(tabs.data().conversationTitles).toEqual(owner === 'alice' ? { 'case-a': ALICES } : undefined);
+    expect(tabs.data()[OWNER]).toBe(owner);
+  });
+});
+
+it('no page writes the index without a key that another registered, claimed or not', async () => {
+  stage('chrome.storage', { [OWNER]: 'alice' });
+  await ownedStorage.set({ sidebarCollapsed: true }); // this page, like the worker, never claims
+  const panel = await openTab(ALICE);
+  await Promise.all([panel.owned.ownedStorage.set({ of_the_panel: 1 }), ownedStorage.set({ of_the_worker: 1 })]);
+  await ownedStorage.set({ later: 1 });
+  expect(tabs.data().faultmaven_owned_keys).toEqual(expect.arrayContaining(['sidebarCollapsed', 'of_the_panel', 'of_the_worker', 'later']));
+});
+
 describe("the former account's open tab", () => {
   /** How many operations a claim of Bob's makes, over what Alice stored. */
   const opsOfAClaim = async () => {
@@ -273,7 +530,7 @@ describe("the former account's open tab", () => {
       const write = () => {
         writes = how === 'a late write'
           ? former.owned.ownedStorage.set({ conversationTitles: { 'case-a': ALICES }, late_key: ALICES })
-          : former.owned.leaveUnloadRecord({ set: { conversationTitles: { 'case-a': ALICES } }, remove: [] });
+          : former.owned.leaveUnloadRecord({ set: { conversationTitles: { 'case-a': ALICES } }, remove: [] }, { page: 'former', n: 1, at: Date.now() });
       };
       let seen = 0;
       tabs.browser.at = () => { if (seen++ === step) write(); };
@@ -294,7 +551,7 @@ describe("the former account's open tab", () => {
     stage('chrome.storage', {});
     const former = await openTab(ALICE);
     const view = await mount(BOB);
-    former.owned.leaveUnloadRecord({ set: { conversationTitles: { 'case-a': ALICES } }, remove: [] });
+    former.owned.leaveUnloadRecord({ set: { conversationTitles: { 'case-a': ALICES } }, remove: [] }, { page: 'former', n: 1, at: Date.now() });
     await settle();
     expect(tabs.data()[RECORD]).toMatchObject({ owner: 'alice' });
     expect(document.body.textContent).not.toContain(ALICES);
@@ -334,8 +591,19 @@ describe("the former account's open tab", () => {
 });
 
 describe('what a closing page has not stored', () => {
+  // A clock on which everything is later than what was before it.
+  beforeEach(() => { let now = Date.now(); vi.spyOn(Date, 'now').mockImplementation(() => ++now); });
+  afterEach(() => { vi.mocked(Date.now).mockRestore(); });
+
   const change = (title: string, app = useAppStore) => app.setState({ conversationTitles: { 'case-a': title }, pinnedCases: new Set(['case-p']) });
-  const reopen = async () => { useAppStore.setState({ conversationTitles: {}, pinnedCases: new Set() }); debouncedPersist.cancel(); await mount(BOB); };
+  /** In a page that holds nothing, and nothing to save. */
+  const reopen = async () => {
+    act(() => useAppStore.setState({ conversationTitles: {}, pinnedCases: new Set() }));
+    markSessionEnding();
+    debouncedPersist.flush();
+    clearSessionEnding();
+    return mount(BOB);
+  };
 
   it.each(['chrome.storage', 'localStorage'] as const)('changed and closed at once: there again, by one call made before anything settles (%s)', async (shape) => {
     stage(shape, stored('bob', BOBS));
@@ -404,11 +672,113 @@ describe('what a closing page has not stored', () => {
     expect(JSON.stringify(tabs.data())).not.toContain('Ending');
   });
 
-  it('one that cannot be removed is a claim that failed', async () => {
-    stage('chrome.storage', { ...stored('bob', BOBS), [RECORD]: { owner: 'bob', set: {}, remove: [] } });
-    tabs.browser.at = (op) => { if (op.kind === 'remove' && op.keys.includes(RECORD)) throw new Error('no'); };
+  it('a save and the removal of the record it replaces: no claim comes between them', async () => {
+    stage('chrome.storage', stored('bob', BOBS));
     await mount(BOB);
-    expect(screen.getByRole('alert')).toBeInTheDocument();
+    const other = await openTab(BOB);
+    act(() => change('Older'));
+    unload();
+    await settle();
+    let claim: Promise<unknown> | undefined;
+    let found: boolean | undefined;
+    tabs.browser.at = (op) => {
+      if (claim && op.kind === 'get' && op.keys.includes(OWNER)) found ??= RECORD in tabs.data();
+      if (op.kind === 'set' && op.keys.includes('conversationTitles')) claim ??= claimOwnedStorage('bob');
+    };
+    change('Later', other.app);
+    other.save.flush();
+    await settle();
+    await claim;
+    expect(found).toBe(false);
+    expect(tabs.data().conversationTitles).toEqual({ 'case-a': 'Later' });
+  });
+
+  it('the page lives on after all (a stopped navigation): its change is saved as any other', async () => {
+    stage('chrome.storage', stored('bob', BOBS));
+    await mount(BOB);
+    act(() => change('Renamed'));
+    unload();
+    await settle();
+    debouncedPersist.flush();
+    await settle();
+    expect(tabs.data().conversationTitles).toEqual({ 'case-a': 'Renamed' });
+    expect(tabs.data()).not.toHaveProperty(RECORD);
+  });
+
+  it('the page lives on, and another saves meanwhile: that stands, and the change is left once', async () => {
+    stage('chrome.storage', stored('bob', BOBS));
+    const view = await mount(BOB);
+    const other = await openTab(BOB);
+    act(() => change('Older'));
+    unload();
+    await settle();
+    change('Later', other.app);
+    other.save.flush();
+    await settle();
+    unload(); // it leaves again, and then its own save comes round
+    await settle();
+    expect(tabs.browser.ops.filter((op) => op.kind === 'set' && op.keys.includes(RECORD))).toHaveLength(1);
+    debouncedPersist.flush();
+    await settle();
+    view.unmount();
+    await claimOwnedStorage('bob');
+    expect(tabs.data().conversationTitles).toEqual({ 'case-a': 'Later' });
+  });
+
+  it('a save that failed is no newer for having failed: what another tab saved since stands', async () => {
+    stage('chrome.storage', stored('bob', BOBS));
+    await mount(BOB);
+    const other = await openTab(BOB);
+    act(() => change('Older'));
+    change('Later', other.app);
+    other.save.flush();
+    await settle();
+    tabs.browser.at = (op) => { if (op.keys.includes('conversationTitles')) throw new Error('no'); };
+    debouncedPersist.flush();
+    await settle();
+    tabs.browser.at = () => {};
+    unload();
+    await settle();
+    expect(tabs.data()).toHaveProperty(RECORD);
+    await claimOwnedStorage('bob');
+    expect(tabs.data().conversationTitles).toEqual({ 'case-a': 'Later' });
+  });
+
+  it('a save that failed half way (a web page writes key by key): there again', async () => {
+    stage('localStorage', stored('bob', BOBS));
+    const view = await mount(BOB);
+    tabs.browser.at = (op) => { if (op.kind === 'set' && op.keys.includes('pinnedCases')) throw new Error('quota'); };
+    act(() => change('Renamed'));
+    debouncedPersist.flush();
+    await settle();
+    tabs.browser.at = () => {};
+    unload();
+    await settle();
+    view.unmount();
+    await reopen();
+    expect(screen.getByTestId('list')).toHaveTextContent('Renamed pins:case-p');
+  });
+
+  it.each(['set', 'remove'] as const)('the store refuses every %s: the panel opens, and the change waits for a claim that can store it', async (refused) => {
+    stage('chrome.storage', stored('bob', BOBS));
+    const view = await mount(BOB);
+    act(() => change('Renamed'));
+    unload();
+    await settle();
+    view.unmount();
+    tabs.browser.at = (op) => { if (op.kind === refused) throw new Error('quota'); };
+    const opened = await reopen();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByTestId('list')).toBeInTheDocument();
+    expect(tabs.data()).toHaveProperty(RECORD);
+
+    tabs.browser.at = () => {};
+    debouncedPersist.flush(); // reading what is stored was no change that would count as later
+    await settle();
+    opened.unmount();
+    await reopen();
+    expect(screen.getByTestId('list')).toHaveTextContent('Renamed pins:case-p');
+    expect(tabs.data()).not.toHaveProperty(RECORD);
   });
 });
 

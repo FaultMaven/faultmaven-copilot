@@ -285,7 +285,7 @@ describe('CaseCacheManager', () => {
 
             // Verify set was called with updated data
             expect(mockStorage.set).toHaveBeenCalled();
-            const setCall = mockStorage.set.mock.calls[0][0];
+            const setCall = mockStorage.set.mock.calls.map(([items]) => items).find((items) => 'faultmaven_case_cache' in items);
             const storedCases = setCall.faultmaven_case_cache.cases;
             expect(storedCases[0].title).toBe('Updated Title');
         });

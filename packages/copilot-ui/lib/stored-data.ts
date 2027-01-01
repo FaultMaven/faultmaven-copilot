@@ -1,16 +1,17 @@
 /**
- * Whose the stored data is: the removal of one account's, and the claim that
- * makes the store another's. Both hosts need it, so it lives with the code that
- * writes the data (`owned-storage.ts` holds the owner's key and the lock).
+ * Whose the stored data is: the removal of one account's, and the claim that makes the
+ * store another's. `owned-storage.ts` holds the owner's key and the lock.
  */
-import type { HostStore } from '../shared/host';
+import type { HostStore, HostUser } from '../shared/host';
 import { clearPersistedSession } from './api/session-core';
 import { getHostStore } from './host-store';
 import {
   DATA_OWNER_KEY,
+  LAST_SAVE_KEY,
   NO_OWNER,
   UNLOAD_RECORD_KEY,
   exclusively,
+  isLater,
   purgeOwnedStorage,
   registerIn,
   type UnloadRecord,
@@ -24,21 +25,13 @@ const log = createLogger('StoredData');
 type Removing = Pick<HostStore, 'get' | 'remove'>;
 
 /**
- * Remove everything the package stored, and read back that it is gone. The one
- * removal: a sign-out's and a claim's. Runs under `exclusively`, against `store`:
- * a host may uninstall its own while this runs (the Dashboard's shell does).
- *
- * The index takes every key ever written. The named steps stay because they also
- * reset what the page holds in memory, and because an index can be short of a key.
- * A step that fails does not keep the next from running; the whole then rejects.
- *
- * It reaches only what the PACKAGE wrote: the extension's credentials, endpoints
- * and first-run flag are the host's, and the record of the owner stays.
+ * Remove everything the PACKAGE stored but the record of the owner, and read back that
+ * it is gone. Runs under `exclusively`, against `store`: a host may uninstall its own
+ * meanwhile (the Dashboard's does). The named steps stay beside the index because an
+ * older build's can be short of a key. One that fails does not keep the next from
+ * running; the whole then rejects.
  */
-export async function removeStoredData(
-  store: HostStore,
-  endSession?: (store: Removing) => Promise<void>,
-): Promise<void> {
+export async function removeStoredData(store: HostStore): Promise<void> {
   const asked = new Set<string>();
   const removing: Removing = {
     get: (keys) => store.get(keys),
@@ -49,13 +42,10 @@ export async function removeStoredData(
   };
   let failed = false;
   for (const step of [
-    async () => endSession?.(removing),
-    // Pins too: they are case ids of the user who is gone.
     () => PersistenceManager.clearAllPersistenceData({}, removing),
     () => clearPersistedSession({ includeClientId: true, store: removing }),
-    // Not the `clientId` above: the one ClientSessionManager PRESENTS to resume a session.
     () => clientSessionManager.clearClientId(removing),
-    () => removing.remove([UNLOAD_RECORD_KEY]),
+    () => removing.remove([UNLOAD_RECORD_KEY, LAST_SAVE_KEY]),
     () => purgeOwnedStorage(removing),
   ]) {
     try {
@@ -72,6 +62,13 @@ export async function removeStoredData(
   }
 }
 
+/** The host has somebody else signed in, or nobody: `user`. Nothing was claimed. */
+export class SignedInElsewhereError extends Error {
+  constructor(readonly user: HostUser | null) {
+    super('The account is not the one signed in any more');
+  }
+}
+
 let claiming: { userId: string; done: Promise<boolean> } | null = null;
 
 /**
@@ -80,52 +77,55 @@ let claiming: { userId: string; done: Promise<boolean> } | null = null;
  * has all of it but the pins and the sidebar's state, which only the browser keeps.
  *
  * The owner becomes nobody first, which stops the other account's open pages from
- * writing, and `userId` last. So a claim that fails anywhere rejects and leaves a
- * store the next claim removes again. One claim in flight for a page: whoever asks
- * for the same account meanwhile gets that one.
+ * writing, and `userId` last. So a claim that fails on the way rejects and leaves a
+ * store the next claim removes again. Where `userId` is the owner already, no write
+ * that is refused keeps it out. One claim in flight for a page: whoever asks for the
+ * same account meanwhile gets that one.
+ *
+ * `signedIn` asks the host who is signed in: for anybody else this rejects with
+ * `SignedInElsewhereError`. Under the lock, so a sign-in that lands after the answer
+ * claims after this, and the store ends as the signed-in account's.
  */
-export function claimOwnedStorage(userId: string): Promise<boolean> {
+export function claimOwnedStorage(userId: string, signedIn?: () => Promise<HostUser | null>): Promise<boolean> {
   if (claiming?.userId === userId) return claiming.done;
-  const done = claim(userId).finally(() => {
+  const done = claim(userId, signedIn).finally(() => {
     if (claiming?.done === done) claiming = null;
   });
   claiming = { userId, done };
   return done;
 }
 
-async function claim(userId: string): Promise<boolean> {
+async function claim(userId: string, signedIn?: () => Promise<HostUser | null>): Promise<boolean> {
   if (!userId) throw new Error('Stored data cannot be claimed for no account');
   const store = getHostStore();
   return exclusively(async () => {
-    const held = await store.get([DATA_OWNER_KEY, UNLOAD_RECORD_KEY]);
-    const another = held[DATA_OWNER_KEY] !== userId;
-    if (another) {
-      log.info('Removing what another account, or nobody recorded, left stored');
-      await store.set({ [DATA_OWNER_KEY]: NO_OWNER });
-      await removeStoredData(store);
+    const user = signedIn ? await signedIn() : null;
+    if (signedIn && user?.id !== userId) throw new SignedInElsewhereError(user);
+    if ((await store.get([DATA_OWNER_KEY]))[DATA_OWNER_KEY] === userId) {
+      await settleUnloadRecord(store, userId).catch((error) =>
+        log.warn('Kept the unsaved changes of a closed page: the store refused them', error));
+      return false;
     }
-    await settleUnloadRecord(store, held[UNLOAD_RECORD_KEY] as UnloadRecord | undefined, userId);
+    log.info('Removing what another account, or nobody recorded, left stored');
+    await store.set({ [DATA_OWNER_KEY]: NO_OWNER });
+    await removeStoredData(store);
     // Here, because the page that closes cannot wait to register it.
     await registerIn(store, [UNLOAD_RECORD_KEY]);
-    if (another) await store.set({ [DATA_OWNER_KEY]: userId });
-    return another;
+    await store.set({ [DATA_OWNER_KEY]: userId });
+    return true;
   });
 }
 
-/** What a page that closed had not stored: applied if it was `userId`'s, and removed either way. */
-async function settleUnloadRecord(
-  store: HostStore,
-  record: UnloadRecord | undefined,
-  userId: string,
-): Promise<void> {
-  if (record === undefined) return;
-  if (record?.owner === userId && record.set && Array.isArray(record.remove)) {
-    await registerIn(store, Object.keys(record.set));
-    await store.set(record.set);
+/** What a closed page had not stored: applied if it is `userId`'s and nothing was saved since, then removed. */
+async function settleUnloadRecord(store: HostStore, userId: string): Promise<void> {
+  const held = await store.get([UNLOAD_RECORD_KEY, LAST_SAVE_KEY]);
+  const record = held[UNLOAD_RECORD_KEY] as UnloadRecord | undefined;
+  await registerIn(store, [UNLOAD_RECORD_KEY, LAST_SAVE_KEY, ...Object.keys(record?.set ?? {})]);
+  if (!record) return;
+  if (record.owner === userId && record.mark && isLater(record.mark, held[LAST_SAVE_KEY])) {
+    // The mark last: with it stored, this is not applied again.
     await store.remove(record.remove);
+    await store.set({ ...record.set, [LAST_SAVE_KEY]: { ...record.mark, at: Date.now() } });
   }
   await store.remove([UNLOAD_RECORD_KEY]);
-  if (UNLOAD_RECORD_KEY in (await store.get([UNLOAD_RECORD_KEY]))) {
-    throw new Error('The record of unsaved changes was not removed');
-  }
 }

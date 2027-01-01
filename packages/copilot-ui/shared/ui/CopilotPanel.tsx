@@ -28,7 +28,7 @@ import { CaseSnapshot, isCaseTransition } from "../../lib/state/case-reconcile";
 import { applyCaseTitleChange } from "../../lib/state/case-title-change";
 import { titleChangeDeps } from "../../lib/state/case-title-deps";
 import { idMappingManager, pendingOpsManager } from "../../lib/optimistic";
-import { bumpEpoch } from "../../lib/state/session-epoch";
+import { bumpEpoch, getEpoch } from "../../lib/state/session-epoch";
 import { CASE_DELETING_NOTICE } from "../../lib/cases/deleting";
 import { CASE_ARCHIVED_TEXT, caseArchivedNotice } from "../../lib/cases/archive";
 import { DRIVER_READ_ONLY_NOTICE } from "../../lib/cases/driver";
@@ -37,10 +37,11 @@ import { createLogger } from "../../lib/utils/logger";
 import { notifyCaseChanged } from "./hooks/case-changed";
 import { getKnowledgeDocument } from "../../lib/api";
 import { useAppStore, debouncedPersist } from "../../lib/state/store";
+import { SignedInElsewhereError } from "../../lib/stored-data";
 import { openCaseArchived, realCaseId } from "../../lib/state/slices/cases-slice";
 import { queryClient } from "../../lib/api/query-client";
 import { HostAdapterProvider, useHost } from "../host";
-import type { WiredHost } from "../host";
+import type { HostUser, WiredHost } from "../host";
 
 const log = createLogger('SidePanelApp');
 
@@ -219,14 +220,24 @@ export default function CopilotPanel({
 /** Sessions the host reported ended: one mounted again is not signed in again. */
 const endedSessions = new WeakSet<WiredHost['session']>();
 
-/**
- * Records whose panel this is in the store, and nothing mounts until that is done: until
- * the stored data is this user's. `retry` is there when that failed, and nothing mounts then either.
- */
+/** Records whose panel this is: nothing mounts until the stored data is this user's. `retry`: that failed. */
 function useSignedInUser(session: WiredHost['session']): { recorded: boolean; retry: (() => void) | null } {
   const [recorded, setRecorded] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const applyHostAuthState = useAppStore((state) => state.applyHostAuthState);
+
+  // The identity can change under an open panel, or one that waits for its claim: a
+  // sign-out elsewhere, or a different account signing in. Only the host can observe that,
+  // so it reports it and the store reacts. Signing out FENCES the session before the panel
+  // unmounts, so an in-flight writer's queued continuation does not repopulate the state.
+  const reported = useCallback((user: HostUser | null) => {
+    if (user?.id !== session.user.id) endedSessions.add(session);
+    applyHostAuthState(user);
+  }, [session, applyHostAuthState]);
+  // Before the claim below, which then misses nothing that is said.
+  useLayoutEffect(() => session.subscribeAuthState(reported), [session, reported]);
+
   useLayoutEffect(() => {
     let mounted = true;
     const record = () => {
@@ -234,18 +245,17 @@ function useSignedInUser(session: WiredHost['session']): { recorded: boolean; re
       const claim = useAppStore.getState().recordSignedInUser(session);
       if (!claim) setRecorded(session.user.id);
       else claim.then(record, (error) => {
+        if (!mounted) return;
+        if (error instanceof SignedInElsewhereError) return reported(error.user);
         log.error('Could not claim the stored data for this account', error);
-        if (mounted) setFailed(true);
+        setFailed(true);
       });
     };
     setFailed(false);
     record();
     return () => { mounted = false; };
-  }, [session, attempt]);
-  return {
-    recorded: recorded === session.user.id,
-    retry: failed ? () => setAttempt((n) => n + 1) : null,
-  };
+  }, [session, attempt, reported]);
+  return { recorded: recorded === session.user.id, retry: failed ? () => setAttempt((n) => n + 1) : null };
 }
 
 // Main app content with error handler integration
@@ -316,21 +326,6 @@ function CopilotPanelContent({
     currentCaseId: activeCaseId,
     setActiveCase: setActiveCaseId
   } = useCaseManagement();
-
-  // The identity can change under an open panel: a sign-out in another tab or
-  // context, or a different account signing in on a shared profile. The host is
-  // the only thing that can observe that — it owns the credential — so it
-  // reports it and the store reacts. Signing out FENCES the session before the
-  // panel unmounts, so an in-flight writer's queued continuation is discarded
-  // rather than repopulating state the sign-out just cleared.
-  const applyHostAuthState = useAppStore((state) => state.applyHostAuthState);
-  useEffect(
-    () => session.subscribeAuthState((user) => {
-      if (!user) endedSessions.add(session);
-      applyHostAuthState(user);
-    }),
-    [session, applyHostAuthState],
-  );
 
   // --- What the host asked to open ---
   //
@@ -551,8 +546,10 @@ function CopilotPanelContent({
   // Stable identity: it reaches every assistant row's renderer, which is
   // memoised, and a fresh closure per render re-renders all of them.
   const handleDocumentView = useCallback(async (documentId: string) => {
+    const epoch = getEpoch();
     try {
       const document = await getKnowledgeDocument(documentId);
+      if (epoch !== getEpoch()) return;
       setViewingDocument(document);
       setIsDocumentModalOpen(true);
     } catch (error) {

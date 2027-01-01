@@ -1,11 +1,9 @@
 /**
  * User Data Scope
  *
- * A sign-in claims what is stored in browser.storage.local for its user, and so
- * removes a prior user's conversations, session and case data when a DIFFERENT
- * user signs in on a shared browser profile (#144). What is removed, and the
- * record of the owner, are the shared UI's (`lib/stored-data.ts`): it writes the
- * data, and claims it again as the panel mounts.
+ * A sign-in claims what is stored in browser.storage.local for its user, which removes
+ * a DIFFERENT prior user's on a shared browser profile (#144). The claim is the shared
+ * UI's (`lib/stored-data.ts`), which makes it again as the panel mounts.
  */
 
 import { claimOwnedStorage } from '@faultmaven/copilot-ui/lib/stored-data';
@@ -23,9 +21,7 @@ const log = createLogger('UserScope');
  * survives the purge regardless of call order relative to the token write; nor
  * the endpoints or the first-run flag.
  *
- * Changes nothing when the owner is unchanged. Data with NO recorded owner is
- * removed too: its provenance can't be verified, and a legitimate owner
- * re-fetches it from the backend (not the pins, which are stored here alone).
+ * Data with NO recorded owner is removed too: its provenance can't be verified.
  * Returns true iff a purge ran.
  *
  * Never throws: a sign-in does not fail over this. The panel's own claim then

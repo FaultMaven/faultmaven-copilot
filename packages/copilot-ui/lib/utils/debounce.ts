@@ -102,6 +102,7 @@ export function debounce<T extends (...args: any[]) => any>(
   };
 
   const trailingEdge = (time: number) => {
+    if (timeoutId) clearTimeout(timeoutId); // A flush: what is scheduled from here on waits its own time.
     timeoutId = null;
 
     // Clear maxWait timeout if it exists

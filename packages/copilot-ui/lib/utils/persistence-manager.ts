@@ -49,9 +49,10 @@ export class PersistenceManager {
   static readonly LAST_RECOVERY_KEY = 'faultmaven_last_recovery_attempt';
 
   /**
-   * Recovers conversations from backend API and restores local state
+   * Recovers conversations from backend API and restores local state. Runs before the
+   * panel's claim: what it read is stored only while `userId`, whose it is, is the owner.
    */
-  static async recoverConversationsFromBackend(): Promise<RecoveryResult> {
+  static async recoverConversationsFromBackend(userId: string): Promise<RecoveryResult> {
     const result: RecoveryResult = {
       success: false,
       recoveredCases: 0,
@@ -66,7 +67,7 @@ export class PersistenceManager {
       await ownedStorage.set({
         [PersistenceManager.RECOVERY_FLAG_KEY]: true,
         [PersistenceManager.LAST_RECOVERY_KEY]: now
-      });
+      }, userId);
 
       log.info(' 🔄 Starting conversation recovery from backend...');
 
@@ -147,7 +148,7 @@ export class PersistenceManager {
         titleSources: recoveredTitleSources,
         conversations: recoveredConversations, // Empty arrays - lazy-loaded on demand
         [PersistenceManager.SYNC_TIMESTAMP_KEY]: Date.now()
-      });
+      }, userId);
 
       // The runtime identity that makes the NEXT load not look like a reload —
       // the version and the `runtime.id` — is stamped by whoever detected the
@@ -171,7 +172,7 @@ export class PersistenceManager {
       return result;
     } finally {
       // Clear recovery flag
-      await ownedStorage.remove([PersistenceManager.RECOVERY_FLAG_KEY]);
+      await ownedStorage.remove([PersistenceManager.RECOVERY_FLAG_KEY], userId);
     }
   }
 
@@ -201,14 +202,6 @@ export class PersistenceManager {
     } catch (error) {
       log.warn('Failed to mark sync complete:', error);
     }
-  }
-
-  /**
-   * Forces conversation recovery (for testing/debugging purposes)
-   */
-  static async forceRecovery(): Promise<RecoveryResult> {
-    log.info(' 🔧 Force recovery triggered');
-    return await PersistenceManager.recoverConversationsFromBackend();
   }
 
   /**
