@@ -233,11 +233,11 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
 
   /**
    * The open case was read as archived: its messages are not kept, but for rows the server never
-   * took, and it is not the case opened next. The opening's own writes land first.
+   * took, and it is not the case opened next. The opening's own writes land first; read as live by then, it stays.
    */
   const forgetArchived = async (caseId: string, epoch: number): Promise<void> => {
     if (opening?.caseId === caseId) await opening.writes;
-    if (epoch !== getEpoch()) return;
+    if (epoch !== getEpoch() || (get().activeCase?.case_id === caseId && !get().activeCase?.archive)) return;
     set((state) => {
       const { [caseId]: held, ...conversations } = state.conversations;
       const unsent = (held ?? []).filter((item) => !isCommittedMessage(item));
@@ -400,7 +400,8 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
           // The fetch in flight may have been sent before the rows this caller
           // needs were committed, so its answer cannot stand in for them.
           log.debug('Delta fetch in flight for case; chaining a fresh one', { caseId });
-          return inFlight.then(() => get().fetchConversationDelta(caseId, options));
+          const asked = getEpoch();
+          return inFlight.then(() => asked === getEpoch() && get().fetchConversationDelta(caseId, options));
         }
         log.debug('Delta fetch already in flight for case; skipping', { caseId });
         return inFlight;
@@ -599,6 +600,12 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
           log.error('Failed to fetch conversation delta', { caseId, offset, err });
           if (epoch === getEpoch() && ErrorClassifier.classify(err) instanceof CaseArchivedError) {
             void get().caseRefusedAsArchived(caseId, { read: false });
+            // Its opening's row read live, so one of the two is old: the row is read again, once per opening.
+            const started = opening?.caseId === caseId ? opening : null;
+            void started?.row.then((row) => {
+              if (!row || !get().archivedCaseIds[resolvedCaseId] || get().activeCase?.archive) return;
+              started.row = get().readCaseBack(caseId).then(() => null);
+            });
           }
           return false;
         })

@@ -1,9 +1,8 @@
 /**
- * An archived case, and one that will be (contract 19.13.0, faultmaven#3576).
- * `GET /cases/{case_id}` carries `archive` once the case is archived: it is
- * read-only, in no list, and its content is in its record, which the Dashboard
- * shows. `archives_at` is set from 14 days before the earliest time a finished
- * case can be archived; a daily job does it, so the time can be in the past.
+ * An archived case, and one that will be (contract 19.13.0, faultmaven#3576). `GET /cases/{case_id}` carries
+ * `archive` once it is archived: read-only, in no list, its content in its record, which the Dashboard shows.
+ * `archives_at` is set from 14 days before the earliest time a finished case can be archived; a daily job does
+ * it, so the time can be in the past.
  */
 
 /** What an archived case is, for every surface that says it. */
@@ -26,10 +25,8 @@ export function isArchivingDue(archivesAt: string, now: number = Date.now()): bo
   return new Date(archivesAt).getTime() <= now;
 }
 
-/**
- * What a finished case says about its coming archiving, or null with no date.
- * Only the driver can ask, so only the driver is told that a question moves it.
- */
+/** What a finished case says about its coming archiving, or null with no date. Only the driver can ask, so
+ *  only the driver is told that a question moves it. */
 export function archivingNotice(archivesAt: string | null | undefined, viewerDrives: boolean, now = Date.now()): string | null {
   if (!archivesAt) return null;
   const after = 'After that you can read it, but you cannot ask more questions about it.';

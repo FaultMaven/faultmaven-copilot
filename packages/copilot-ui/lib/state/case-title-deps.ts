@@ -41,6 +41,7 @@ export function titleChangeDeps(
     // The active case's row is read back; the list is refetched too, so a
     // renamed case that is not the active one moves to its closed group.
     refreshCase: (caseId, archived) => {
+      if (epoch !== getEpoch()) return;
       const state = useAppStore.getState();
       void (archived ? state.caseRefusedAsArchived(caseId) : state.refreshActiveCase(caseId));
       state.triggerRefreshSessions();

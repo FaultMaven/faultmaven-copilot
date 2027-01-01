@@ -772,6 +772,181 @@ async function rename(title: string) {
   await settle();
 }
 
+/** A promise and what resolves it. */
+function gate() {
+  let open = () => {};
+  const held = new Promise<void>((resolve) => { open = resolve; });
+  return { held, open: async () => { await act(async () => { open(); }); await settle(); } };
+}
+
+describe('the answers of one opening that disagree', () => {
+  const PATHS = { row: CASE_PATH, ui: `${CASE_PATH}/ui`, messages: `${CASE_PATH}/messages` };
+  type Part = keyof typeof PATHS;
+  const ORDERS: Part[][] = [
+    ['row', 'ui', 'messages'], ['row', 'messages', 'ui'], ['ui', 'row', 'messages'],
+    ['ui', 'messages', 'row'], ['messages', 'row', 'ui'], ['messages', 'ui', 'row'],
+  ];
+  const DATELESS = 'This case was archived and is read-only.';
+
+  /** Opens the last case; its first three answers are `first`, and land in `order`. All later ones are the server's. */
+  async function openInOrder(order: Part[], first: Record<Part, ReturnType<typeof wire>>) {
+    const gates = { row: gate(), ui: gate(), messages: gate() };
+    const wired = fetchWithTimeout.getMockImplementation()!;
+    const asked = new Set<Part>();
+    fetchWithTimeout.mockImplementation(async (url: string, init: RequestInit = {}) => {
+      const part = (Object.keys(PATHS) as Part[]).find((key) => PATHS[key] === new URL(url).pathname);
+      if (!part || asked.has(part) || (init.method ?? 'GET') !== 'GET') return wired(url, init);
+      asked.add(part);
+      await gates[part].held;
+      return first[part];
+    });
+    await mount({ stored: true });
+    expect([...asked].sort()).toEqual(['messages', 'row', 'ui']);
+    for (const part of order) await gates[part].open();
+    for (let i = 0; i < 3; i++) await settle();
+  }
+  const uiRead = () => wire(200, { case_id: CASE, state: row.state, title: 'Disk pressure', current_turn: 1 });
+  const CASES = ORDERS.flatMap((order) => (['refused', 'read'] as const).flatMap((ui) =>
+    (['closed', 'investigating'] as const).map((state) => [order.join(', '), ui, state, order] as const)));
+
+  it.each(CASES)('an undo: %s (/ui %s, %s): the case is live, and whole', async (_order, ui, state, order) => {
+    row = { ...LIVE_ROW, state };
+    await openInOrder(order, { row: wire(200, row), ui: ui === 'read' ? uiRead() : archivedRefusal(), messages: archivedRefusal() });
+
+    expect(screen.getByText('The log volume grew.')).toBeInTheDocument();
+    expect(composer()).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Expand details' })).toBeInTheDocument();
+    expect(screen.queryByText(DATELESS)).toBeNull();
+    expect(caches.data[POINTER]).toBe(CASE);
+    expect(useAppStore.getState().archivedCaseIds).toEqual({});
+  });
+
+  it.each(CASES)('an archiving: %s (/ui %s, %s): its date, and the case is forgotten', async (_order, ui, state, order) => {
+    row = { ...LIVE_ROW, state };
+    const live = wire(200, row);
+    const first = { row: live, ui: ui === 'read' ? uiRead() : archivedRefusal(), messages: archivedRefusal() };
+    row = { ...row, archive: ARCHIVE };
+    await openInOrder(order, first);
+
+    expect(screen.getByText(NOTICE)).toBeInTheDocument();
+    expect(composer()).toBeNull();
+    expect(screen.queryByText('why is the disk full?')).toBeNull();
+    expect(useAppStore.getState().conversations).toEqual({});
+    expect(caches.data[POINTER]).toBeUndefined();
+  });
+
+  it.each([
+    ['its messages', [PATHS.messages], 2],
+    ['its messages and its header', [PATHS.messages, PATHS.ui], 3],
+  ])('a row that always reads live, and %s always refused: the row is read a set number of times, then the refusal stands', async (_what, refused, rowReads) => {
+    row = { ...LIVE_ROW, state: 'investigating', closure_reason: null, closed_at: null };
+    for (const path of refused) answers[`GET ${path}`] = archivedRefusal;
+    let reads = 0; // without an end, the test would have none either
+    answers[`GET ${CASE_PATH}`] = () => (++reads > 9 ? serverDown() : null);
+    await mount({ stored: true });
+    for (let i = 0; i < 8; i++) await settle();
+    expect(screen.getByText(DATELESS)).toBeInTheDocument();
+    expect(composer()).toBeNull();
+    expect(requests(CASE_PATH)).toHaveLength(rowReads);
+  });
+
+  it.each([
+    ['archived, then its messages refused', ['row', 'messages', 'ui'], { archive: ARCHIVE }, NOTICE],
+    ['live, after its messages were refused', ['messages', 'row', 'ui'], {}, 'The log volume grew.'],
+  ] as const)('a row that read %s: not read again for it', async (_what, order, said, shown) => {
+    row = { ...LIVE_ROW, state: 'investigating', ...said };
+    await openInOrder([...order], { row: wire(200, row), ui: uiRead(), messages: archivedRefusal() });
+    expect(screen.getByText(shown)).toBeInTheDocument();
+    expect(requests(CASE_PATH)).toHaveLength(1);
+  });
+});
+
+describe('an undo while the first opening\'s messages are on their way', () => {
+  const ALL = Array.from({ length: 8 }, (_, i) => ({
+    message_id: `m${i + 1}`, role: i % 2 ? 'assistant' : 'user', content: `line ${i + 1}`,
+    created_at: '2026-09-01T08:00:00Z', turn_number: Math.floor(i / 2) + 1,
+  }));
+  const lines = () => (document.body.textContent ?? '').match(/line \d/g);
+
+  it.each([['lands', null], ['is refused', archivedRefusal]])('the old request %s: nothing of the case is lost, then or when it is opened again', async (_end, old) => {
+    archiveIt();
+    const first = gate();
+    const wired = fetchWithTimeout.getMockImplementation()!;
+    let asked = 0;
+    fetchWithTimeout.mockImplementation(async (url: string, init: RequestInit = {}) => {
+      const { pathname, searchParams } = new URL(url);
+      if (pathname !== `${CASE_PATH}/messages`) return wired(url, init);
+      if (asked++ === 0) {
+        await first.held;
+        if (old) return old();
+      }
+      return wire(200, { messages: ALL.slice(Number(searchParams.get('offset') ?? 0)), total_count: 8 });
+    });
+    Object.assign(caches.data, {
+      [POINTER]: CASE,
+      [CONVERSATION_CACHE_VERSION_KEY]: CONVERSATION_CACHE_VERSION,
+      conversations: { [CASE]: ALL.slice(0, 6).map((m) => ({
+        id: m.message_id, [m.role === 'user' ? 'question' : 'response']: m.content, timestamp: m.created_at, turn_number: m.turn_number })) },
+    });
+    await mount();
+    expect(screen.getByText(NOTICE)).toBeInTheDocument();
+    expect(asked).toBe(1);
+
+    row = { ...LIVE_ROW };
+    await reopen();
+    expect(composer()).toBeInTheDocument();
+    await first.open();
+    await settle();
+    for (let openings = 0; openings < 3; openings++) {
+      expect(lines()).toEqual(ALL.map((m) => m.content));
+      expect(composer()).toBeInTheDocument();
+      expect(screen.queryByText(/This case was archived/)).toBeNull();
+      expect(caches.data[POINTER]).toBe(CASE);
+      await reopen();
+    }
+  });
+});
+
+it('the last-open pointer, written after the row said archived: removed all the same', async () => {
+  archiveIt();
+  const write = gate();
+  const stored = caches.set.getMockImplementation() as (items: Record<string, unknown>) => Promise<void>;
+  caches.set.mockImplementation(async (items: Record<string, unknown>) => {
+    if (items[POINTER]) await write.held;
+    return stored(items);
+  });
+  await openIt();
+  expect(screen.getByText(NOTICE)).toBeInTheDocument();
+  expect(caches.data[POINTER]).toBeUndefined();
+  await write.open();
+  expect(caches.set.mock.calls.some(([items]) => items[POINTER] === CASE)).toBe(true);
+  expect(caches.data[POINTER]).toBeUndefined();
+});
+
+describe('a rename refused after a sign-out', () => {
+  it.each([
+    ['archived', archivedRefusal],
+    ['closed', () => wire(409, { detail: 'Case is closed' }, { 'x-error-code': 'CASE_TERMINAL' })],
+  ])('because the case is %s: marks nothing and reads nothing', async (_why, refused) => {
+    await openIt();
+    answers[`PUT ${CASE_PATH}`] = refused;
+    const answer = gate();
+    hold('PUT', '', answer.held);
+    await rename('Audit log');
+    expect(requests(CASE_PATH, 'PUT')).toHaveLength(1);
+    await act(async () => { caches.authStateChanged(null); });
+    await settle();
+    const before = requests(CASE_PATH).length;
+    const list = useAppStore.getState().refreshSessions;
+
+    await answer.open();
+    expect(await screen.findByText('Failed to update title')).toBeInTheDocument();
+    expect(requests(CASE_PATH)).toHaveLength(before);
+    expect(useAppStore.getState().archivedCaseIds).toEqual({});
+    expect(useAppStore.getState().refreshSessions).toBe(list);
+  });
+});
+
 describe('a case being archived (503)', () => {
   it('a question: not sent again by itself; Retry sends the same key', async () => {
     await openIt();

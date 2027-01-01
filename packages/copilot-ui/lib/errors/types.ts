@@ -855,10 +855,8 @@ export class CaseArchiveInProgressError extends UserFacingError {
   }
 }
 
-/**
- * A rename was not saved; `message` says why (`titleChangeDeps`). A toast whatever
- * the cause: a refused credential does not open the sign-in dialog from here.
- */
+/** A rename was not saved; `message` says why (`titleChangeDeps`). A toast whatever the cause: a refused
+ *  credential does not open the sign-in dialog from here. */
 export class TitleNotChangedError extends UserFacingError {
   readonly name: string = 'TitleNotChangedError';
   readonly userTitle = 'Failed to update title';

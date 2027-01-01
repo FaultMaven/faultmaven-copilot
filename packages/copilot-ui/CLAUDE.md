@@ -161,11 +161,11 @@ message box (the turn result carries `refused`, so the composer keeps the refuse
 text and attachments instead of clearing), and
 call `refreshActiveCase` so the panel shows the case closed; the title rename
 (`titleChangeDeps`, `lib/state/case-title-deps.ts`) rolls back, shows it, reads
-the case back and refetches the list. Every rename failure is a
+the case back and refetches the list (no read once the session has changed). Every rename failure is a
 `TitleNotChangedError`: "Failed to update title" and why, always a toast (a 401
 opens no sign-in dialog from there); only a case found gone and a notice keep
 their own. Why is the server's text (`serverText`, which `client.ts` sets on the
-error only when the body has one), else the class's `userMessage`, which also
+error only when the body has one, and never for a 429), else the class's `userMessage`, which also
 stands for a closed or an archived case. A text-only question on a
 closed case is still answered, so it never meets this); `CASE_DELETE_IN_PROGRESS`,
 the turn route's → `CaseDeleteInProgressError` (contract 14.14.0: a delete of the
@@ -192,13 +192,16 @@ record" for the composer, under a deleting notice and over the driver's; the
 title for the header; no card, no suggestions, no Retry, no request for its
 messages or `/ui`. 409 `CASE_ARCHIVED` → `CaseArchivedError`, on any route, says
 the same until the row is read: `caseRefusedAsArchived` marks the case
-(`archivedCaseIds`, memory only) and reads its row, once per refused act. With
+(`archivedCaseIds`, memory only) and reads its row, once per refused act. An
+opening whose row reads live and whose messages are refused has one old answer:
+its row is read again, once per opening. With
 no row the notice has no date; a row that reads live clears the mark and asks
 for the content again (`undone`: only this fetch puts the rows the server never
 took last; a live one leaves a failed turn in its place). Ask
 `openCaseArchived`, not the row. Whichever read of the open case's row first says
 `archive` (`readCaseBack`) also drops its kept messages, but for rows the server
-never took, and the last-open pointer; nothing about being archived is stored,
+never took, and the last-open pointer, unless it reads live before the opening's
+own requests end; nothing about being archived is stored,
 so after an undo it opens as live. What no turn carried is listed as "Not sent" (`UnsentList`): the
 composer's text, paste, page and file, and what the failed operations carried.
 So both turn hooks fail the operation of a turn refused this way and do not

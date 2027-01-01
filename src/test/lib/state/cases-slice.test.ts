@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { useAppStore } from '@faultmaven/copilot-ui/lib/state/store';
 import * as api from '@faultmaven/copilot-ui/lib/api';
+import { bumpEpoch } from '@faultmaven/copilot-ui/lib/state/session-epoch';
 
 vi.mock('wxt/browser', () => ({
   browser: {
@@ -447,6 +448,39 @@ describe('cases-slice', () => {
       serve(message('m4', 'assistant', 2));
       await fetchLive();
       expect(ids()).toEqual(['m1', 'm2', 'm3', 'opt_msg_q', 'opt_msg_a', 'm4']);
+    });
+
+    it('refused after another case was opened: marked, and neither row is read again', async () => {
+      let refuse = (_: unknown) => {};
+      for (const case_id of ['case-o', 'case-p']) {
+        vi.mocked(api.getCase).mockResolvedValueOnce({ case_id, state: 'investigating', archive: null } as never);
+      }
+      vi.mocked(api.getCaseConversation).mockReturnValueOnce(new Promise((_, reject) => { refuse = reject; }) as never);
+      useAppStore.getState().handleCaseSelect('case-o');
+      useAppStore.getState().handleCaseSelect('case-p');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      refuse(Object.assign(new Error('archived'), { status: 409, headers: { 'x-error-code': 'CASE_ARCHIVED' } }));
+      await vi.waitFor(() => expect(useAppStore.getState().archivedCaseIds).toEqual({ 'case-o': true }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(vi.mocked(api.getCase).mock.calls).toEqual([['case-o'], ['case-p']]);
+      useAppStore.setState({ archivedCaseIds: {} });
+    });
+
+    it.each([
+      ['the read after an undo', () => useAppStore.getState().fetchConversationDelta('case-o', { undone: true })],
+      ['a committed turn read back', () => useAppStore.getState().reloadCommittedTurn('case-o', ['opt_msg_q'])],
+    ])('%s, waiting for a fetch in flight when the session ends: not sent', async (_what, ask) => {
+      hold([...answered, ...failed]);
+      let answer = (_: unknown) => {};
+      vi.mocked(api.getCaseConversation).mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }) as never);
+      const live = fetchLive();
+      const waiting = ask();
+      bumpEpoch();
+      answer({ messages: [message('m3', 'user', 2)] });
+      expect(await live).toBe(false);
+      expect(await waiting).toBe(false);
+      expect(api.getCaseConversation).toHaveBeenCalledTimes(1);
+      expect(ids()).toEqual(['m1', 'm2', 'opt_msg_q', 'opt_msg_a']);
     });
   });
 
