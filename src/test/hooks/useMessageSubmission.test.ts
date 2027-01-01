@@ -281,7 +281,7 @@ describe('useMessageSubmission', () => {
     expect(request.intentData).toEqual({ type: 'save_chat_data', offer_id: 'cdo_3f9a1c2b7d4e' });
   });
 
-  // The KB pre-fetch's citations arrive on TurnResponse.sources; until they were
+  // A reply's citations arrive on TurnResponse.sources; until they were
   // copied onto the item, InlineSourcesRenderer's citation path never ran.
   it('carries TurnResponse.sources onto the assistant item', async () => {
     const { result } = render();
@@ -312,8 +312,8 @@ describe('useMessageSubmission', () => {
     expect(ai?.sources).toEqual([kbSource]);
   });
 
-  // The server resends the standing context on every turn and marks it
-  // `new_this_turn` only on the turn it arrives (contract 11.2.0).
+  // A core before contract 19.13.2 resends its pre-fetched context on every turn
+  // and marks it `new_this_turn` only on the turn it arrives (11.2.0).
   it('does not record an unchanged KB context again on the next turn', async () => {
     const { result } = render();
     const kbSource = {
