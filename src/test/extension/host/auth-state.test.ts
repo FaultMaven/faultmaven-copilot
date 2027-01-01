@@ -128,8 +128,9 @@ describe('the extension reports auth-state changes', () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
-  it('says nothing for the marker a removal writes: an owner that is nobody', async () => {
-    mockBrowser.storage.local.get.mockResolvedValue({ authState: B_ROW, faultmaven_data_owner_id: '' });
+  it.each([['a user', B_ROW], ['no user id', { ...B_ROW, user: { ...B_ROW.user, user_id: '' } }]])(
+    'says nothing for the marker a removal writes, an owner that is nobody, over a row of %s', async (_whose, authState) => {
+    mockBrowser.storage.local.get.mockResolvedValue({ authState, faultmaven_data_owner_id: '' });
     subscribeExtensionAuthState(toHostUser, onChange);
     deliverStorageChange({ faultmaven_data_owner_id: { newValue: '' } });
     await flush();
