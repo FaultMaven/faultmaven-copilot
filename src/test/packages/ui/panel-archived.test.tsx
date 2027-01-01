@@ -15,6 +15,7 @@ import { setHostStore } from '@faultmaven/copilot-ui/lib/host-store';
 import { queryClient } from '@faultmaven/copilot-ui/lib/api/query-client';
 import { caseCacheManager } from '@faultmaven/copilot-ui/lib/cache/case-cache';
 import { pendingOpsManager } from '@faultmaven/copilot-ui/lib/optimistic';
+import { memoryManager } from '@faultmaven/copilot-ui/lib/utils/memory-manager';
 import { unsentOf } from '@faultmaven/copilot-ui/shared/ui/components/UnsentList';
 import { createStubHost } from '../../support/host';
 
@@ -944,6 +945,167 @@ describe('a rename refused after a sign-out', () => {
     expect(requests(CASE_PATH)).toHaveLength(before);
     expect(useAppStore.getState().archivedCaseIds).toEqual({});
     expect(useAppStore.getState().refreshSessions).toBe(list);
+  });
+});
+
+describe('a page that no longer continues what is held', () => {
+  const OTHER = 'case-2';
+  let transcripts: Record<string, typeof MESSAGES>;
+  /** What the messages requests were asked from, and, while set, what their answers wait for. */
+  let asked: string[];
+  let pause: Promise<void> | null;
+  /** The case `id` has `count` messages on the server, two to a turn. */
+  const grow = (id: string, count: number) => {
+    transcripts[id] = Array.from({ length: count }, (_, i) => ({
+      message_id: `${id}-m${i + 1}`, role: i % 2 ? 'assistant' : 'user', content: `line ${i + 1} of ${id}.`,
+      created_at: `2026-09-01T08:0${id.at(-1)}:00Z`, turn_number: Math.floor(i / 2) + 1,
+    }));
+  };
+  const kept = (id: string) => transcripts[id].map((m) => ({
+    id: m.message_id, [m.role === 'user' ? 'question' : 'response']: m.content, timestamp: m.created_at, turn_number: m.turn_number }));
+  const store = (ids: string[]) => Object.assign(caches.data, {
+    [CONVERSATION_CACHE_VERSION_KEY]: CONVERSATION_CACHE_VERSION, conversations: Object.fromEntries(ids.map((id) => [id, kept(id)])) });
+  /** The numbers of the case's lines on the page, in order. */
+  const shown = (id: string) => [...(document.body.textContent ?? '').matchAll(new RegExp(`line (\\d+) of ${id}\\.`, 'g'))].map((m) => Number(m[1]));
+  const upTo = (last: number, first = 1) => Array.from({ length: last - first + 1 }, (_, i) => first + i);
+  const open = async (id: string) => {
+    act(() => useAppStore.getState().handleCaseSelect(id));
+    await settle();
+  };
+  const staysWhole = async () => {
+    for (let openings = 0; openings < 3; openings++) {
+      expect(shown(CASE)).toEqual(upTo(8));
+      expect(composer()).toBeInTheDocument();
+      await open(CASE);
+    }
+  };
+
+  beforeEach(() => {
+    transcripts = {};
+    asked = [];
+    pause = null;
+    const wired = fetchWithTimeout.getMockImplementation()!;
+    fetchWithTimeout.mockImplementation(async (url: string, init: RequestInit = {}) => {
+      const { pathname, searchParams } = new URL(url);
+      const [, id, part] = pathname.match(/^\/api\/v1\/cases\/([^/]+)(\/\w+)?$/) ?? [];
+      if (!id || (init.method ?? 'GET') !== 'GET') return wired(url, init);
+      if (part === '/messages') {
+        const offset = Number(searchParams.get('offset') ?? 0);
+        asked.push(`${id} from ${offset}`);
+        await pause;
+        if (id === CASE && row.archive) return archivedRefusal();
+        const instead = answers[`GET ${pathname}`]?.();
+        return instead ?? wire(200, { messages: transcripts[id].slice(offset), total_count: transcripts[id].length });
+      }
+      if (id === CASE) return wired(url, init);
+      return part ? wire(200, { case_id: id, state: 'investigating', title: id, current_turn: 1 }) : wire(200, { ...LIVE_ROW, case_id: id, title: id });
+    });
+  });
+
+  describe('because the case was archived, and the archiving undone', () => {
+    let first: ReturnType<typeof gate>;
+    const once = (answer: () => ReturnType<typeof wire>) => { let left = 1; return () => (left-- > 0 ? answer() : null); };
+    /** The last case restored with six of its eight messages; the request for the others waits for `first`. */
+    async function restored() {
+      grow(CASE, 6);
+      store([CASE]);
+      caches.data[POINTER] = CASE;
+      grow(CASE, 8);
+      grow(OTHER, 2);
+      first = gate();
+      pause = first.held;
+      await mount();
+    }
+    const land = async () => { pause = null; await first.open(); };
+    afterEach(() => first.open()); // a request left pending would be the next test's too
+
+    it('opened while it showed as archived, and again once it was live', async () => {
+      archiveIt();
+      await restored();
+      await open(CASE);
+      row = { ...LIVE_ROW };
+      await open(CASE);
+      await land();
+      expect(asked.slice(0, 2)).toEqual([`${CASE} from 6`, `${CASE} from 0`]);
+      await staysWhole();
+    });
+
+    it('its header was refused, and a row that read archived lands after a newer one', async () => {
+      const late = gate();
+      rowHeld = late.held;
+      answers[`GET ${CASE_PATH}/ui`] = once(archivedRefusal);
+      await restored();
+      rowHeld = null;
+      await open(CASE);
+      expect(composer()).toBeInTheDocument();
+      answers[`GET ${CASE_PATH}`] = once(() => wire(200, { ...LIVE_ROW, archive: ARCHIVE }));
+      await late.open();
+      expect(useAppStore.getState().conversations[CASE]).toBeUndefined();
+      await land();
+      expect(useAppStore.getState().conversations[CASE]).toHaveLength(8);
+      await open(CASE); // the late row's notice goes with the next opening
+      await staysWhole();
+    });
+
+    it('another case opened before the old request is refused', async () => {
+      archiveIt();
+      await restored();
+      row = { ...LIVE_ROW };
+      await open(CASE);
+      await open(OTHER);
+      answers[`GET ${CASE_PATH}/messages`] = once(archivedRefusal);
+      await land();
+      await open(CASE);
+      await staysWhole();
+    });
+
+    it('archived, and left before its messages are refused: forgotten all the same', async () => {
+      archiveIt();
+      await restored();
+      await open(OTHER);
+      await land();
+      expect(shown(OTHER)).toEqual([1, 2]);
+      expect(useAppStore.getState().conversations[CASE]).toBeUndefined();
+    });
+  });
+
+  describe('because its page is opened again while the stored copy is behind (the Dashboard mounts a panel for each page)', () => {
+    /** The page of a case: its panel mounted, its messages landing after what is stored is read. */
+    async function page(id: string) {
+      const answer = gate();
+      pause = answer.held;
+      const view = await mount({ initialCase: { kind: 'existing', caseId: id } });
+      await answer.open();
+      return view;
+    }
+    const caps = (memoryManager as unknown as { config: { maxOldConversations: number; maxMessagesPerConversation: number } }).config;
+    const usual = { ...caps };
+    afterEach(() => { Object.assign(caps, usual); });
+    beforeEach(() => { row = { ...LIVE_ROW, state: 'investigating', closure_reason: null, closed_at: null }; });
+
+    const more = () => { caps.maxOldConversations = 1; }; // and the open one
+    it.each([
+      ['more cases than are stored', more, 6, 1, [6, 0]],
+      ['the same, and two messages have come in', more, 8, 1, [6, 0]],
+      ['left before its first read was stored, which waits a second', () => debouncedPersist.cancel(), 8, 1, [6, 0]],
+      ['longer than what is stored of one', () => { caps.maxMessagesPerConversation = 4; }, 8, 3, [6, 4]],
+      ['a stored copy that is not behind: one request, as ever', () => {}, 8, 1, [6]],
+    ])('%s: all there at once, and at every later opening', async (_how, behind, now, from, offsets) => {
+      for (const id of [CASE, OTHER, 'case-3']) grow(id, 6);
+      if (behind === more) store([CASE, OTHER]);
+      const view = await page(behind === more ? 'case-3' : CASE);
+      behind();
+      await act(async () => { await debouncedPersist.flush(); });
+      view.unmount();
+      grow(CASE, now);
+      await page(CASE);
+      expect(shown(CASE)).toEqual(upTo(now, from));
+      expect(asked.slice(1)).toEqual(offsets.map((offset) => `${CASE} from ${offset}`));
+      for (let openings = 0; openings < 2; openings++) {
+        await open(CASE);
+        expect(shown(CASE)).toEqual(upTo(now, from));
+      }
+    });
   });
 });
 

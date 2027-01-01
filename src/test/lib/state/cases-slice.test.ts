@@ -484,6 +484,88 @@ describe('cases-slice', () => {
     });
   });
 
+  describe('the merge: a page asked from more rows than are held when it lands', () => {
+    const message = (n: number) => ({ message_id: `m${n}`, role: n % 2 ? 'user' : 'assistant', content: `line ${n}`, created_at: '2026-09-01T08:00:00Z', turn_number: Math.ceil(n / 2) });
+    const all = Array.from({ length: 8 }, (_, i) => message(i + 1));
+    const local = (n: number) => ({ id: `m${n}`, [n % 2 ? 'question' : 'response']: `line ${n}`, turn_number: Math.ceil(n / 2) });
+    const six = [1, 2, 3, 4, 5, 6].map(local);
+    const failed = [{ id: 'opt_msg_q', question: 'and now?', optimistic: true }, { id: 'opt_msg_a', response: 'Failed.', failed: true, error: true }];
+    const hold = (...rows: unknown[]) => useAppStore.setState({ conversations: { 'case-o': rows } } as never);
+    const ids = () => useAppStore.getState().conversations['case-o'].map((m) => m.id);
+    const offsets = () => vi.mocked(api.getCaseConversation).mock.calls.map(([, options]) => options?.offset);
+    /** The next request: `land` answers it, `refuse` fails it. */
+    const request = () => {
+      let land = (_: unknown) => {};
+      let refuse = (_: unknown) => {};
+      vi.mocked(api.getCaseConversation).mockReturnValueOnce(new Promise((resolve, reject) => { land = resolve; refuse = reject; }) as never);
+      return { land: (messages: unknown[]) => land({ messages }), refuse };
+    };
+    const asked = (times: number) => vi.waitFor(() => expect(api.getCaseConversation).toHaveBeenCalledTimes(times));
+    const fetchIt = (options = {}) => useAppStore.getState().fetchConversationDelta('case-o', options);
+
+    it('is not written; asked for once more, from what is held', async () => {
+      const [first, second] = [request(), request()];
+      hold(...six);
+      const done = fetchIt();
+      hold(...failed);
+      first.land(all.slice(6));
+      await asked(2);
+      expect(ids()).toEqual(['opt_msg_q', 'opt_msg_a']);
+      second.land(all);
+      expect(await done).toBe(true);
+      expect(offsets()).toEqual([6, 0]);
+      expect(ids().filter((id) => id.startsWith('m'))).toEqual(all.map((m) => m.message_id));
+    });
+
+    it.each([
+      ['as many', six, ['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8']],
+      ['more, a turn having come in meanwhile', [...six, { id: 'n7', question: 'mine', turn_number: 4 }, { id: 'n8', notice: 'done', turn_number: 4 }], ['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'n7', 'n8', 'm7', 'm8']],
+    ])('rows held: %s: merged, one request', async (_what, held, order) => {
+      const first = request();
+      hold(...six);
+      const done = fetchIt();
+      hold(...held);
+      first.land(all.slice(6));
+      expect(await done).toBe(true);
+      expect(offsets()).toEqual([6]);
+      expect(ids()).toEqual(order);
+    });
+
+    it('the rows go again under the second request: nothing written, no row dropped, no third request', async () => {
+      const [first, second] = [request(), request()];
+      hold(...six, ...failed);
+      const done = fetchIt({ replacing: ['opt_msg_q', 'opt_msg_a'] });
+      hold(...six.slice(0, 4), ...failed);
+      first.land(all.slice(6));
+      await asked(2);
+      hold(...failed);
+      second.land(all.slice(4));
+      expect(await done).toBe(false);
+      expect(offsets()).toEqual([6, 4]);
+      expect(ids()).toEqual(['opt_msg_q', 'opt_msg_a']);
+    });
+
+    it.each([
+      ['the session ends under the second request', () => { bumpEpoch(); }, {}],
+      ['the second request finds the case archived', (refuse: (error: unknown) => void) => {
+        refuse(Object.assign(new Error('archived'), { status: 409, headers: { 'x-error-code': 'CASE_ARCHIVED' } }));
+      }, { 'case-o': true }],
+    ])('%s: nothing written', async (_what, happen, marked) => {
+      const [first, second] = [request(), request()];
+      hold(...six);
+      const done = fetchIt();
+      hold();
+      first.land(all.slice(6));
+      await asked(2);
+      happen(second.refuse);
+      second.land(all);
+      expect(await done).toBe(false);
+      expect(ids()).toEqual([]);
+      expect(useAppStore.getState().archivedCaseIds).toEqual(marked);
+      useAppStore.setState({ archivedCaseIds: {} });
+    });
+  });
+
   describe('refreshActiveCase', () => {
     const closedRow = {
       case_id: 'case-h1',

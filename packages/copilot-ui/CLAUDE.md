@@ -200,8 +200,12 @@ for the content again (`undone`: only this fetch puts the rows the server never
 took last; a live one leaves a failed turn in its place). Ask
 `openCaseArchived`, not the row. Whichever read of the open case's row first says
 `archive` (`readCaseBack`) also drops its kept messages, but for rows the server
-never took, and the last-open pointer, unless it reads live before the opening's
-own requests end; nothing about being archived is stored,
+never took, and the last-open pointer, unless it is the open case and reads live
+by then. A fetched page is written only onto at least as many committed rows as
+its offset counted; otherwise it is asked for once more from the rows now held
+(`fetchConversationDelta`), so nothing that removes rows under a pending request
+(`forgetArchived`, the hydrate of a second mount) leaves a tail without its
+head. Nothing about being archived is stored,
 so after an undo it opens as live. What no turn carried is listed as "Not sent" (`UnsentList`): the
 composer's text, paste, page and file, and what the failed operations carried.
 So both turn hooks fail the operation of a turn refused this way and do not

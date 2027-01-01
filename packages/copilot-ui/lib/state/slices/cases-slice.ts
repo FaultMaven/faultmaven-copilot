@@ -120,7 +120,7 @@ export interface CasesSlice {
    * `reloadCommittedTurn` and `readCaseBack` (an undo) are the others.
    *
    * Resolves `true` once the merge has landed, `false` when it did not (the
-   * fetch failed, the session changed, the case has no backend id yet).
+   * fetch failed, the session changed, the case has no backend id yet, its rows went twice).
    * `replacing` names local rows the fetched rows stand in for: they are
    * dropped in the same write as the merge, and only if it lands. A call with
    * `replacing` never skips a fetch already in flight (which may have started
@@ -233,7 +233,8 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
 
   /**
    * The open case was read as archived: its messages are not kept, but for rows the server never
-   * took, and it is not the case opened next. The opening's own writes land first; read as live by then, it stays.
+   * took, and it is not the case opened next. It waits for the last opening's writes; a page an earlier
+   * request brings later is not written by the merge.
    */
   const forgetArchived = async (caseId: string, epoch: number): Promise<void> => {
     if (opening?.caseId === caseId) await opening.writes;
@@ -407,7 +408,7 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
         return inFlight;
       }
 
-      // Offset is a LOWER-BOUND fetch hint, not a correctness boundary. It counts
+      // Offset is a LOWER-BOUND fetch hint: over-reading is safe, a page past the rows held is not written. It counts
       // only COMMITTED messages (those that exist on the backend): `!optimistic` is
       // wrong because a failed turn's AI item is non-optimistic but has NO backend
       // row, so it would inflate the offset and skip a real message — use
@@ -425,14 +426,15 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
       // filter (NOT exclusive `after_turn`: a user msg and its agent reply share a
       // turn_number, so excluding the highest local turn drops a late agent reply)
       // AND would still keep this id-dedup merge to absorb the inclusive overlap.
-      const offset = (get().conversations[caseId] ?? []).filter(isCommittedMessage).length;
+      const committedHeld = () => (get().conversations[caseId] ?? []).filter(isCommittedMessage).length;
+      let offset = committedHeld();
 
       // Fence the delta-fetch continuation: a logout while the fetch is in flight
       // must not merge the ended session's messages back into a purged store.
       const epoch = getEpoch();
 
-      const fetched = getCaseConversation(resolvedCaseId, { offset })
-        .then((data): boolean => {
+      const ask = (repeated: boolean): Promise<boolean> => getCaseConversation(resolvedCaseId, { offset })
+        .then((data): boolean | Promise<boolean> => {
           if (epoch !== getEpoch()) {
             log.info('Session changed during delta fetch — discarding conversation delta', { caseId });
             return false;
@@ -511,11 +513,16 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
                 sources: kind === 'assistant' ? sourcesToShow(msg.sources) : undefined
               };
             });
-          if (incoming.length > 0 || drop.size > 0 || options.undone) {
+          if (incoming.length > 0 || drop.size > 0 || options.undone || committedHeld() < offset) {
             let appended = 0;
             let reconciledCount = 0;
+            let continues = true;
             set((state) => {
               const held = state.conversations[caseId] || [];
+              // Rows the offset counted can go under the request (`forgetArchived`, the hydrate of a second mount).
+              // Written onto fewer, the page is a tail whose head the turn floor below keeps out for good.
+              continues = held.filter(isCommittedMessage).length >= offset;
+              if (!continues) return state;
               // The rows the fetched ones stand in for go in this same write.
               const stored = drop.size > 0 ? held.filter((row) => !drop.has(row.id)) : held;
               const dropped = stored.length !== held.length;
@@ -579,6 +586,7 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
                 }
               };
             });
+            if (!continues) { offset = committedHeld(); return !repeated && ask(true); }
             // `appended` is the post-dedup count actually merged; the raw
             // fetch size would over-report on the capped-conversation
             // over-read, where everything is dropped by the merge.
@@ -595,7 +603,8 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
             }
           }
           return true;
-        })
+        });
+      const fetched = ask(false)
         .catch((err): boolean => {
           log.error('Failed to fetch conversation delta', { caseId, offset, err });
           if (epoch === getEpoch() && ErrorClassifier.classify(err) instanceof CaseArchivedError) {
