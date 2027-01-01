@@ -76,8 +76,8 @@ let claiming: { userId: string; done: Promise<boolean> } | null = null;
 
 /**
  * Make the stored data `userId`'s, before anything of it is read. True if what
- * another account left, or nobody that is recorded, was removed: none of it is
- * lost, the server has it.
+ * another account left, or nobody that is recorded, was removed. The server
+ * has all of it but the pins and the sidebar's state, which only the browser keeps.
  *
  * The owner becomes nobody first, which stops the other account's open pages from
  * writing, and `userId` last. So a claim that fails anywhere rejects and leaves a

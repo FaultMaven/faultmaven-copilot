@@ -25,7 +25,8 @@ const log = createLogger('UserScope');
  *
  * Changes nothing when the owner is unchanged. Data with NO recorded owner is
  * removed too: its provenance can't be verified, and a legitimate owner
- * re-fetches it from the backend. Returns true iff a purge ran.
+ * re-fetches it from the backend (not the pins, which are stored here alone).
+ * Returns true iff a purge ran.
  *
  * Never throws: a sign-in does not fail over this. The panel's own claim then
  * removes what is left before it reads anything.
