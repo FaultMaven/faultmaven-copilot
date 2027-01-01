@@ -5,8 +5,7 @@ import { render, screen, fireEvent, within } from '@testing-library/react';
 import InlineSourcesRenderer from '@faultmaven/copilot-ui/shared/ui/components/InlineSourcesRenderer';
 import type { Source } from '@faultmaven/copilot-ui/lib/api';
 
-// Sources exactly as the backend's KB pre-fetch emits them
-// (`_kb_context_sources`): the excerpt as `content`, the retrieval score as
+// A source as the server sends it: the excerpt as `content`, the retrieval score as
 // `confidence`, and the runbook's id and title under `metadata`.
 const kb = (n: number, over: Partial<Source> = {}): Source => ({
   type: 'knowledge_base',
@@ -16,7 +15,7 @@ const kb = (n: number, over: Partial<Source> = {}): Source => ({
   ...over,
 });
 
-describe('InlineSourcesRenderer — runbooks in context', () => {
+describe('InlineSourcesRenderer — the sources of a reply', () => {
   it('lists every source under the reply, whatever shape the reply takes', () => {
     // A reply of bullets and a heading has no paragraph to pin a marker to.
     render(
@@ -26,7 +25,7 @@ describe('InlineSourcesRenderer — runbooks in context', () => {
       />
     );
 
-    expect(screen.getByText('📚 4 runbooks in context')).toBeInTheDocument();
+    expect(screen.getByText('📚 Sources: 4 runbooks')).toBeInTheDocument();
     for (const n of [1, 2, 3, 4]) {
       expect(screen.getByText(`Runbook ${n}`)).toBeInTheDocument();
     }
@@ -80,7 +79,7 @@ describe('InlineSourcesRenderer — runbooks in context', () => {
 
   it('renders no list when there are no sources', () => {
     render(<InlineSourcesRenderer content="Done." sources={[]} />);
-    expect(screen.queryByText(/in context/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Sources:/)).not.toBeInTheDocument();
   });
 
   // Up to two sections of one runbook reach a turn's list; the summary names runbooks.
@@ -96,7 +95,7 @@ describe('InlineSourcesRenderer — runbooks in context', () => {
       />
     );
 
-    expect(screen.getByText('📚 2 runbooks in context')).toBeInTheDocument();
+    expect(screen.getByText('📚 Sources: 2 runbooks')).toBeInTheDocument();
     expect(screen.getByText('First section.')).toBeInTheDocument();
     expect(screen.getByText('Second section.')).toBeInTheDocument();
   });
@@ -105,7 +104,7 @@ describe('InlineSourcesRenderer — runbooks in context', () => {
     render(
       <InlineSourcesRenderer content="Done." sources={[kb(1, { content: 'A.' }), kb(1, { content: 'B.' })]} />
     );
-    expect(screen.getByText('📚 1 runbook in context')).toBeInTheDocument();
+    expect(screen.getByText('📚 Sources: 1 runbook')).toBeInTheDocument();
   });
 });
 
@@ -191,10 +190,9 @@ describe('InlineSourcesRenderer — a source excerpt', () => {
   });
 });
 
-// One turn's list can hold the standing pre-fetched context beside what a
-// search found for this turn (`metadata.trigger`, contract 14.24.0 and the
-// `kb_qa` citation change).
-describe('InlineSourcesRenderer — sources grouped by how they reached the prompt', () => {
+// One turn's list can hold what more than one search found (`metadata.trigger`);
+// `root_cause` only on turns stored before contract 19.13.2.
+describe('InlineSourcesRenderer — sources grouped by the search that found them', () => {
   const withTrigger = (n: number, trigger: string): Source =>
     kb(n, { metadata: { document_id: `doc-${n}`, title: `Runbook ${n}`, trigger } });
 
@@ -205,7 +203,7 @@ describe('InlineSourcesRenderer — sources grouped by how they reached the prom
       .map((g) => g.getAttribute('aria-label'))
       .filter((label): label is string => label !== null);
 
-  it('separates a question lookup and the assistant\'s search from the standing context', () => {
+  it('separates a question lookup and the assistant\'s search from what was found for the case', () => {
     render(
       <InlineSourcesRenderer
         content="Done."
@@ -279,7 +277,7 @@ describe('InlineSourcesRenderer — sources grouped by how they reached the prom
 
     const group = sectionOf("Runbooks you don't have access to");
     expect(within(group).getAllByText("A runbook you don't have access to")).toHaveLength(2);
-    expect(screen.getByText('📚 3 runbooks in context')).toBeInTheDocument();
+    expect(screen.getByText('📚 Sources: 3 runbooks')).toBeInTheDocument();
   });
 });
 
@@ -307,7 +305,7 @@ describe('InlineSourcesRenderer — a runbook the viewer may not open', () => {
     expect(screen.getAllByRole('button', { name: /Open runbook/ })).toHaveLength(1);
     expect(screen.queryByText(/relevance/, { selector: 'span' })).toHaveTextContent('82% relevance');
     // Still a runbook the model had: the count stays true.
-    expect(screen.getByText('📚 2 runbooks in context')).toBeInTheDocument();
+    expect(screen.getByText('📚 Sources: 2 runbooks')).toBeInTheDocument();
   });
 
   it('is never a link, whatever stray metadata it carries', () => {
@@ -336,7 +334,7 @@ describe('InlineSourcesRenderer — hidden runbooks counted by their runbook num
     confidence: null,
     metadata: runbook === undefined ? { access: 'restricted', ...extra } : { access: 'restricted', runbook, ...extra },
   });
-  const header = (count: number): string => `📚 ${count === 1 ? '1 runbook' : `${count} runbooks`} in context`;
+  const header = (count: number): string => `📚 Sources: ${count === 1 ? '1 runbook' : `${count} runbooks`}`;
   const restrictedLines = (): number => screen.queryAllByText("A runbook you don't have access to").length;
 
   it.each<[string, Source[], number]>([

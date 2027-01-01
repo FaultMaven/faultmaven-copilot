@@ -22,24 +22,24 @@ interface SourcesInContextProps {
 }
 
 /**
- * The runbook sections this turn's prompt carried.
+ * The runbook sections this turn's reply cites.
  *
- * Turn-level on purpose. `TurnResponse.sources` says which runbooks the model
- * had in front of it, not which sentence each one informed, so a marker pinned
- * to a paragraph would claim a provenance the data does not carry. A native
+ * Turn-level on purpose. `TurnResponse.sources` says which sections the reply
+ * used or a question's lookup found, not which sentence each one informed, so a
+ * marker pinned to a paragraph would claim a provenance the data does not carry.
+ * "Sources" holds for every entry; "used" would not for the lookup's. A native
  * `<details>` keeps the list reachable by keyboard and touch, and every source
  * is listed, whatever shape the reply takes. The turn paths set `sources` only
  * where something in it is new (`lib/state/turn-sources`).
  *
- * The list comes from three channels (`metadata.trigger`, `sourceGroup`), and
- * a turn can carry several: the standing pre-fetched context beside what a
- * question lookup or the assistant's own search found for this turn. Each
- * channel is its own group, so the answer to a question is never read as the
- * standing context or the reverse. Group labels appear only when more than
+ * The list comes from three searches (`metadata.trigger`, `sourceGroup`), and
+ * a turn can carry what more than one found. Each is its own group, so what was
+ * found for the user's question is never read as what the assistant searched
+ * for, or the reverse. Group labels appear only when more than
  * one group is present; they are labelled groups, not headings, so a card adds
  * nothing to the reply's outline.
  *
- * The count is of runbooks, not entries: a runbook can contribute two
+ * The count is of runbooks, not entries: a runbook can contribute several
  * sections (`runbookCount`); a hidden runbook is listed once (`runbookIdentity`).
  */
 const SourcesInContext: React.FC<SourcesInContextProps> = memo(({ sources, onDocumentView }) => {
@@ -48,7 +48,7 @@ const SourcesInContext: React.FC<SourcesInContextProps> = memo(({ sources, onDoc
   return (
     <details className="mt-2 text-xs text-fm-text-tertiary">
       <summary className="cursor-pointer select-none hover:text-fm-text-secondary">
-        📚 {count === 1 ? '1 runbook' : `${count} runbooks`} in context
+        📚 Sources: {count === 1 ? '1 runbook' : `${count} runbooks`}
       </summary>
       {groups.map(({ group, entries }) => (
         <div
@@ -81,18 +81,18 @@ const SourcesInContext: React.FC<SourcesInContextProps> = memo(({ sources, onDoc
 SourcesInContext.displayName = 'SourcesInContext';
 
 /**
- * Which channel put a source in the prompt.
+ * Which search found a source.
  *
  * - `question`: the lookup run for the user's question about the knowledge base
  *   (contract 14.24.0);
- * - `kb_qa`: a section the assistant's own knowledge-base search answered from;
- * - `case`: the pre-fetch for the case's problem (`symptom`) or its remediation
- *   (`root_cause`), which stands in every prompt until it is replaced — and any
- *   trigger this client does not know, which a server can only have added as
- *   another kind of context;
+ * - `kb_qa`: a section the reply used from the assistant's own search;
+ * - `case`: a section the server found for the case's problem statement
+ *   (`symptom`); on turns stored before contract 19.13.2, also the pre-fetched
+ *   context (`symptom`, `root_cause`) — and any trigger this client does not
+ *   know;
  * - `restricted`: a runbook the viewer may not open. The server strips its
  *   metadata to `{"access": "restricted", "runbook": n}`, trigger included, so
- *   which channel carried it is not known here.
+ *   which search found it is not known here.
  */
 type SourceGroup = 'question' | 'kb_qa' | 'case' | 'restricted';
 

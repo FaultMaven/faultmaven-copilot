@@ -4,26 +4,23 @@ import type { ConversationItem } from '../optimistic';
 /**
  * Which `sources` to store on an assistant row.
  *
- * `TurnResponse.sources` (and `Message.sources`, its persisted copy) is the KB
- * context that turn's prompt actually carried, as runbook sections (up to two
- * per runbook). Most of it is the pre-fetched context (`metadata.trigger`
- * `symptom` / `root_cause`), which stands in every prompt until a pre-fetch
- * replaces it, so it repeats turn to turn (API contract 11.2.0). A turn can
- * add what its own searches found: the lookup for a question about the
- * knowledge base (`question`, 14.24.0) and the sections the assistant's own
- * search answered from (`kb_qa`). The server marks `new_this_turn` on the
- * pre-fetched excerpts the previous pre-fetched context did not carry and on
- * every entry a search found for this turn, so a row keeps the list only where
- * something in it is new: the list shows where the context arrives or changes,
- * or where a search answered, not under every answer, and is not persisted
- * once per row. The card groups the list by channel (`InlineSourcesRenderer`).
+ * `TurnResponse.sources` (and `Message.sources`, its persisted copy) is the
+ * runbook sections that turn's reply cites: the ones it says it used, and the
+ * ones the lookup for a question about the knowledge base found. Each came from
+ * a search run for that turn, so the server marks every entry `new_this_turn`
+ * and the row keeps the list. The card groups it by search
+ * (`InlineSourcesRenderer`).
+ *
+ * A turn from before API contract 19.13.2 (an older core, or stored by one)
+ * also lists pre-fetched context, which stood in every prompt and so repeats
+ * turn to turn. Only the entries the previous turn did not carry are marked
+ * there, and the row keeps the list only where something in it is new.
  *
  * A self-hosted core older than 11.2.0 sends `sources` with no flag at all.
  * For that server the row keeps the list where it differs from the last list
  * an earlier row kept (`earlier`, the rows before this one) — the rule this
  * client used before the server said what was new. An empty list keeps
- * nothing on either server: a turn whose prompt carried no KB context answers
- * `[]` while the context still stands.
+ * nothing on any server.
  *
  * The live turn paths (both through `applyTurnResponse`, `lib/state/turn-items`)
  * and the history mapper (`cases-slice`) all call this, so a conversation read
@@ -51,9 +48,9 @@ export function sourcesToShow(
 /**
  * A knowledge-base source the viewer may not open, redacted by the server
  * (contract 13.1.0, fm#1920). A case retrieves with its DRIVER's knowledge
- * (ADR-020 D9), so a reader can find a runbook in a turn's context that they
- * cannot open themselves: the server keeps the entry, so the count of what
- * the model had stays true, and strips it to `content` "", `confidence` null
+ * (ADR-020 D9), so a reply can cite a runbook that a reader of the case
+ * cannot open themselves: the server keeps the entry, so the count stays
+ * true, and strips it to `content` "", `confidence` null
  * and `metadata` `{"access": "restricted", "runbook": n}` — no title, no
  * document id, no trigger (`restrictedRunbookKey` reads `n`).
  *
