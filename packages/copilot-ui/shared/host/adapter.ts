@@ -47,6 +47,7 @@ export type StoredValue = unknown;
  */
 export interface HostStore {
   get(keys: string[]): Promise<Record<string, StoredValue>>;
+  /** Rejects when anything of `items` was not stored. */
   set(items: Record<string, StoredValue>): Promise<void>;
   remove(keys: string[]): Promise<void>;
   /** Returns an unsubscribe. Fires only for keys in `keys`. */

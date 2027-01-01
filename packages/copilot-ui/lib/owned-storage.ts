@@ -45,27 +45,6 @@ export const DATA_OWNER_KEY = 'faultmaven_data_owner_id';
 /** The owner while a claim removes another account's data: no account's id, and falsy. */
 export const NO_OWNER = '';
 
-/** What a closing page had not stored yet: an `UnloadRecord`. Read by a claim alone. */
-export const UNLOAD_RECORD_KEY = 'faultmaven_unload_record';
-
-/** One save of the store: the keys it writes, and those it removes because they are empty. */
-export interface StoredChange {
-  set: Record<string, StoredValue>;
-  remove: string[];
-}
-export type UnloadRecord = StoredChange & { owner: string; mark: ChangeMark };
-
-/** Which change of the panel's state a save or a record holds: its page's `n`th, made `at`. */
-export type ChangeMark = { page: string; n: number; at: number };
-/** The mark of the change last saved, `at` the time it was STORED. Not in the key index: `removeStoredData` names it. */
-export const LAST_SAVE_KEY = 'faultmaven_last_save';
-
-/** Whether a change was made after what `saved` marks: in the page that saved it, or since it was stored. */
-export function isLater(change: ChangeMark, saved: unknown): boolean {
-  const last = saved as ChangeMark | undefined;
-  return !last || (last.page === change.page ? change.n > last.n : change.at > last.at);
-}
-
 /** The account this page writes for, once it has claimed; `null` in a context that never does. */
 let account: string | null = null;
 
@@ -119,7 +98,7 @@ export function captureStore(): HostStore | null {
  * Record `keys` as the package's, under the lock and from the index as it is stored: a
  * key that another page registered and a stale copy dropped is one no removal reaches.
  */
-export async function registerIn(store: HostStore, keys: string[]): Promise<void> {
+async function registerIn(store: HostStore, keys: string[]): Promise<void> {
   const known = await storedIndex(store);
   const all = new Set([...known, ...keys]);
   if (all.size > known.length) await store.set({ [OWNED_KEYS_INDEX_KEY]: [...all] });
@@ -166,39 +145,16 @@ export const ownedStorage = {
     await changeStore(writer, keys, (store) => store.remove(keys));
   },
 
-  /**
-   * A save of the panel's state and the removal of the record it replaces, in one turn of the
-   * lock. The mark lands last: with it, the whole change is stored. `last`, asked then: false
-   * when the page has a later change, which the record may hold. `left`: the page left this
-   * change as a record and lived on, so it is not stored over what was saved since.
-   */
-  async save(change: StoredChange, mark: ChangeMark, { last, left }: { last: () => boolean; left: boolean }): Promise<void> {
-    const keys = Object.keys(change.set);
+  /** A save of the panel's state, in one turn of the lock: the keys that are empty go, then `items` is set. */
+  async save(items: Record<string, StoredValue>, emptied: string[]): Promise<void> {
+    const keys = Object.keys(items);
     await changeStore(account, keys, async (store) => {
-      if (left && !isLater(mark, (await store.get([LAST_SAVE_KEY]))[LAST_SAVE_KEY])) return;
       await registerIn(store, keys);
-      if (change.remove.length > 0) await store.remove(change.remove);
-      await store.set({ ...change.set, [LAST_SAVE_KEY]: { ...mark, at: Date.now() } });
-      if (last()) await store.remove([UNLOAD_RECORD_KEY]);
+      if (emptied.length > 0) await store.remove(emptied);
+      await store.set(items);
     });
   },
 } satisfies Omit<HostStore, 'subscribe'> & Record<string, unknown>;
-
-/**
- * Leave what this closing page has not stored, for its account's next claim.
- *
- * A write that waits for anything is lost when the tab closes. So this is ONE store
- * call with nothing awaited before it, and it names its owner instead of asking for
- * it. False, and nothing written, in a context that never claimed.
- */
-export function leaveUnloadRecord(change: StoredChange, mark: ChangeMark): boolean {
-  if (account === null) return false;
-  const record: UnloadRecord = { owner: account, mark, ...change };
-  void (async () => captureStore()?.set({ [UNLOAD_RECORD_KEY]: record }))().catch((error) =>
-    log.warn('Could not leave the unsaved changes', error),
-  );
-  return true;
-}
 
 /**
  * Remove every key the package has written, and the index with them: the index as

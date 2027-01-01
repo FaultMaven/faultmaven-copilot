@@ -10,7 +10,7 @@ import {
 } from '../errors/types';
 import type { CaseTitleChangeDeps } from './case-title-change';
 import { getEpoch } from './session-epoch';
-import { useAppStore } from './store';
+import { saveNow, useAppStore } from './store';
 import { readBackRefusedWrite } from './write-refused';
 
 /**
@@ -34,8 +34,10 @@ export function titleChangeDeps(
   const epoch = getEpoch();
   return {
     readStore: () => useAppStore.getState(),
-    setConversationTitles: (updater) => useAppStore.getState().setConversationTitles(updater),
-    setTitleSources: (updater) => useAppStore.getState().setTitleSources(updater),
+    // Nothing is put back into the next account's page. The second write, of a change and of its
+    // rollback, saves both at once: a stored title outranks the server's, so an older one would stay.
+    setConversationTitles: (updater) => { if (epoch === getEpoch()) useAppStore.getState().setConversationTitles(updater); },
+    setTitleSources: (updater) => { if (epoch === getEpoch()) { useAppStore.getState().setTitleSources(updater); saveNow(); } },
     persistTitle: updateCaseTitle,
     onPersistError: (error) => showError(titleNotChanged(error)),
     // The active case's row is read back; the list is refetched too, so a

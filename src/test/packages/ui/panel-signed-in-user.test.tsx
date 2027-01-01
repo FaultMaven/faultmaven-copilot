@@ -10,7 +10,7 @@ import { act, render, screen } from '@testing-library/react';
 import React from 'react';
 import CopilotPanel, { type InitialCase } from '@faultmaven/copilot-ui/shared/ui/CopilotPanel';
 import { useAppStore, debouncedPersist, CONVERSATION_CACHE_VERSION, CONVERSATION_CACHE_VERSION_KEY } from '@faultmaven/copilot-ui/lib/state/store';
-import { clearSessionEnding, getEpoch, isSessionEnding, markSessionEnding } from '@faultmaven/copilot-ui/lib/state/session-epoch';
+import { bumpEpoch, clearSessionEnding, getEpoch, isSessionEnding, markSessionEnding } from '@faultmaven/copilot-ui/lib/state/session-epoch';
 import { readBackRefusedWrite } from '@faultmaven/copilot-ui/lib/state/write-refused';
 import { forgetClaim } from '@faultmaven/copilot-ui/lib/owned-storage';
 import { setApiTransport } from '@faultmaven/copilot-ui/lib/api/transport';
@@ -53,6 +53,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   forgetClaim();
   clearSessionEnding();
+  bumpEpoch(); // A page just loaded, which has read nothing yet.
   row = { ...ROW };
   reload = vi.fn();
   Object.defineProperty(window, 'location', { configurable: true, value: { href: realLocation.href, origin: realLocation.origin, reload } });

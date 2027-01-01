@@ -8,8 +8,8 @@ import { debounce } from '../utils/debounce';
 import { createLogger } from '../utils/logger';
 import { idMappingManager, OptimisticConversationItem } from '../optimistic';
 import { memoryManager } from '../utils/memory-manager';
-import { isSessionEnding } from './session-epoch';
-import { leaveUnloadRecord, ownedStorage, writeOnlyFor, type ChangeMark } from '../owned-storage';
+import { getEpoch, isSessionEnding } from './session-epoch';
+import { ownedStorage, writeOnlyFor } from '../owned-storage';
 
 const log = createLogger('Store');
 
@@ -101,18 +101,6 @@ export const useAppStore = create<StoreState>()((set, get, store) => ({
   ...createPendingOpsSlice(set, get, store)
 }));
 
-type PanelChange = Parameters<typeof debouncedPersist>[0];
-/** The last change scheduled for saving, until a save of it has landed: its second, and the wait for the lock. */
-let unsaved: PanelChange | null = null;
-/** The change left as a record by an unload this page may live on after. */
-let left: PanelChange | null = null;
-/** The page is unloading: a save that waits for anything now is lost. */
-let unloading = false;
-
-const PAGE = `${Date.now()}-${Math.random()}`;
-let changes = 0;
-const markChange = (): ChangeMark => ({ page: PAGE, n: ++changes, at: Date.now() });
-
 // Debounced persistence helper
 export const debouncedPersist = debounce(
   async (stateToSave: {
@@ -120,8 +108,7 @@ export const debouncedPersist = debounce(
     titleSources: Record<string, 'user' | 'backend' | 'system'>;
     conversations: Record<string, OptimisticConversationItem[]>;
     pinnedCases: string[];
-    mark?: ChangeMark;
-  }): Promise<void> => {
+  }): Promise<false | void> => {
     // Never persist during a teardown/hand-off reload: the pending call snapshots the
     // ending session's state, which can be a prior user's just-purged residue. The
     // beforeunload handler already cancels the pending call; this guard also covers the
@@ -187,21 +174,11 @@ export const debouncedPersist = debounce(
         }
       }
 
-      const change = { set: storageData, remove: keysToRemove };
-      const mark = stateToSave.mark ?? markChange();
-      // A page that never claimed the stored data saves as at any other time. One that
-      // did leaves each change once, and keeps its save: the page may live on.
-      if (unloading && (left === stateToSave || leaveUnloadRecord(change, mark))) {
-        left = stateToSave;
-        debouncedPersist(stateToSave);
-        return;
-      }
-
-      await ownedStorage.save(change, mark, { last: () => stateToSave === unsaved, left: stateToSave === left });
+      await ownedStorage.save(storageData, keysToRemove);
       log.debug('Store batched save completed', { keys: Object.keys(storageData), removedKeys: keysToRemove });
-      if (stateToSave === unsaved) unsaved = null;
     } catch (error) {
       log.error('Store batched save failed', error);
+      return false;
     }
   },
   { wait: 1000 }
@@ -210,35 +187,38 @@ export const debouncedPersist = debounce(
 // Subscribe to store updates
 let previousState = useAppStore.getState();
 
-const dropUnsaved = () => { debouncedPersist.cancel(); unsaved = null; };
-
 useAppStore.subscribe((state) => {
   if (PERSISTED_STATE_KEYS.some((key) => state[key] !== previousState[key])) {
     previousState = state;
     // A sign-out's reset, whose session's change goes too: neither is the next account's to save.
-    if (isSessionEnding()) return dropUnsaved();
-    unsaved = {
+    if (isSessionEnding()) return debouncedPersist.cancel();
+    debouncedPersist({
       conversationTitles: state.conversationTitles,
       titleSources: state.titleSources,
       conversations: state.conversations,
-      pinnedCases: Array.from(state.pinnedCases),
-      mark: markChange()
-    };
-    debouncedPersist(unsaved);
+      pinnedCases: Array.from(state.pinnedCases)
+    });
   }
 });
 
-/** Put what is stored into the store. That is no change to save: it would pass for a later one. */
+/** The session (its epoch) whose stored state this page has read: before that, a save puts less over it. */
+let readFor = -1;
+/** Put what is stored into the store. That is no change to save. */
 export function hydrateStore(stored: Pick<StoreState, (typeof PERSISTED_STATE_KEYS)[number]>): void {
   useAppStore.setState(stored);
-  dropUnsaved();
+  debouncedPersist.cancel();
+  readFor = getEpoch();
 }
+
+/** Save at once what would wait its second. False: the last save failed, and the page is ahead of the store. */
+export const saveNow = () => (readFor === getEpoch() ? debouncedPersist.flush() : undefined);
 
 /**
  * For a host to say that `userId` has signed out, for the page's life: with no panel mounted
- * nobody hears `subscribeAuthState`, whose `null` does the same. Said twice, it does no harm;
- * said late, it leaves another account's panel and stored data alone, but empties the panel of
- * `userId` signed in again: an id cannot tell the two apart. Without a host store: no throw.
+ * nobody hears `subscribeAuthState`, whose `null` does the same. Said twice, it does no
+ * harm; said late, it leaves another account's panel and stored data alone. Before
+ * `setHostStore` it throws nothing, and what is stored waits for the next claim.
+ * Said late for `userId` signed in again it empties their panel: an id cannot tell them apart.
  */
 export function accountSignedOut(userId: string): void {
   // Not `writingFor()`: that can be who signed out here last. A panel that waits claims again.
@@ -248,8 +228,8 @@ export function accountSignedOut(userId: string): void {
   useAppStore.getState().applyHostAuthState(null);
 }
 
-// Flush any pending persist on a normal unload so the last committed turn isn't
-// lost. But on a teardown/hand-off reload (logout / identity switch), CANCEL
+// Flush any pending persist on a normal unload and wait for nothing: a page that
+// dies first loses its last second. But on a teardown/hand-off reload (logout / identity switch), CANCEL
 // instead: the pending persist snapshots the ending session's in-memory state,
 // which can be a prior user's just-purged residue — flushing it would write that
 // residue back to storage after the purge and re-home it under the new owner
@@ -259,10 +239,7 @@ if (typeof window !== 'undefined') {
     if (isSessionEnding()) {
       debouncedPersist.cancel();
     } else {
-      unloading = true;
-      if (unsaved) debouncedPersist(unsaved);
       debouncedPersist.flush();
-      unloading = false;
     }
   });
 }

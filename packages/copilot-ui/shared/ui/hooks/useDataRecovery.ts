@@ -12,9 +12,11 @@ import { useEffect, useState, useRef } from 'react';
 import { PersistenceManager } from '../../../lib/utils/persistence-manager';
 import { IdMappingState, OptimisticConversationItem, idMappingManager } from '../../../lib/optimistic';
 import { getEpoch } from '../../../lib/state/session-epoch';
+import { ownedStorage } from '../../../lib/owned-storage';
 import { createLogger } from '../../../lib/utils/logger';
 import {
   hydrateStore,
+  saveNow,
   useAppStore,
   PERSISTED_STATE_KEYS,
   CONVERSATION_CACHE_VERSION,
@@ -85,6 +87,8 @@ export function useDataRecovery(
       try {
         log.info('Starting persistence loading');
 
+        // Mounted again on this page: its last save lands first. Refused, it is not read over.
+        const ahead = (await saveNow()) === false;
         log.debug('Loading data from host storage');
         // Read the persisted store-state keys (shared constant, kept in sync with
         // the write side in store.ts) plus idMappings, which is persisted from
@@ -111,7 +115,7 @@ export function useDataRecovery(
             caseCount: Object.keys(stored.conversations).length
           });
           delete stored.conversations;
-          await store.remove([
+          await ownedStorage.remove([
             'conversations',
             CONVERSATION_CACHE_VERSION_KEY
           ]);
@@ -145,7 +149,7 @@ export function useDataRecovery(
           return;
         }
 
-        if (stored.idMappings) {
+        if (stored.idMappings && !ahead) {
           const mappings = stored.idMappings;
           if (mappings.optimisticToReal && mappings.realToOptimistic) {
             recoveredData.idMappings = {
@@ -163,7 +167,7 @@ export function useDataRecovery(
         // the backend on case open.
 
         // Hydrate the Zustand store
-        hydrateStore({
+        if (!ahead) hydrateStore({
           conversationTitles: recoveredData.conversationTitles,
           titleSources: recoveredData.titleSources,
           conversations: recoveredData.conversations,

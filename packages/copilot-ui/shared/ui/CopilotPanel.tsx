@@ -36,7 +36,7 @@ import type { UserFacingError } from "../../lib/errors/types";
 import { createLogger } from "../../lib/utils/logger";
 import { notifyCaseChanged } from "./hooks/case-changed";
 import { getKnowledgeDocument } from "../../lib/api";
-import { useAppStore, debouncedPersist } from "../../lib/state/store";
+import { useAppStore, debouncedPersist, saveNow } from "../../lib/state/store";
 import { SignedInElsewhereError } from "../../lib/stored-data";
 import { openCaseArchived, realCaseId } from "../../lib/state/slices/cases-slice";
 import { queryClient } from "../../lib/api/query-client";
@@ -227,24 +227,27 @@ function useSignedInUser(session: WiredHost['session']): { recorded: boolean; re
   const [attempt, setAttempt] = useState(0);
   const applyHostAuthState = useAppStore((state) => state.applyHostAuthState);
 
+  // The identity can change under an open panel, or one that waits for its claim: a
+  // sign-out elsewhere, or a different account signing in. Only the host can observe that,
+  // so it reports it and the store reacts. Signing out FENCES the session before the panel
+  // unmounts, so an in-flight writer's queued continuation does not repopulate the state.
+  const open = useRef<WiredHost['session'] | null>(null);
+  const reported = useCallback((user: HostUser | null) => {
+    if (user?.id !== session.user.id) endedSessions.add(session);
+    // Who waits here already is nobody new, for whom the page would reload.
+    else if (open.current !== session && !endedSessions.has(session)) return;
+    applyHostAuthState(user);
+  }, [session, applyHostAuthState]);
+  // Before the claim below, which then misses nothing that is said.
+  useLayoutEffect(() => session.subscribeAuthState(reported), [session, reported]);
+
   useLayoutEffect(() => {
     let mounted = true;
-    let open = false;
-    // The identity can change under an open panel, or one that waits for its claim. Only the
-    // host can observe that, so it reports it and the store reacts. Signing out FENCES the
-    // session before the panel unmounts, so a late writer does not repopulate the state.
-    const reported = (user: HostUser | null) => {
-      if (user?.id !== session.user.id) endedSessions.add(session);
-      // Who waits here already is nobody new, for whom the page would reload.
-      else if (!open && !endedSessions.has(session)) return;
-      applyHostAuthState(user);
-    };
-    // Before the claim, which then misses nothing that is said.
-    const unsubscribe = session.subscribeAuthState(reported);
     const record = () => {
       if (!mounted || endedSessions.has(session)) return;
+      saveNow(); // Mounted again on this page: queued for the lock before the claim is.
       const claim = useAppStore.getState().recordSignedInUser(session);
-      open = !claim;
+      open.current = claim ? null : session;
       if (!claim) setRecorded(session.user.id);
       else claim.then(record, (error) => {
         if (!mounted) return;
@@ -255,8 +258,8 @@ function useSignedInUser(session: WiredHost['session']): { recorded: boolean; re
     };
     setFailed(false);
     record();
-    return () => { mounted = false; unsubscribe(); };
-  }, [session, attempt, applyHostAuthState]);
+    return () => { mounted = false; };
+  }, [session, attempt, reported]);
   return { recorded: recorded === session.user.id, retry: failed ? () => setAttempt((n) => n + 1) : null };
 }
 
@@ -638,6 +641,7 @@ function CopilotPanelContent({
                 if (newSet.has(id)) newSet.delete(id);
                 else newSet.add(id);
                 setPinnedCases(newSet);
+                saveNow(); // Only this browser keeps it.
               }}
               onAfterDelete={() => { }}
               onCasesLoaded={() => { }}

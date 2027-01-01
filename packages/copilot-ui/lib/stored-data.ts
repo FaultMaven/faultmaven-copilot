@@ -7,14 +7,9 @@ import { clearPersistedSession } from './api/session-core';
 import { getHostStore } from './host-store';
 import {
   DATA_OWNER_KEY,
-  LAST_SAVE_KEY,
   NO_OWNER,
-  UNLOAD_RECORD_KEY,
   exclusively,
-  isLater,
   purgeOwnedStorage,
-  registerIn,
-  type UnloadRecord,
 } from './owned-storage';
 import { clientSessionManager } from './session/client-session-manager';
 import { createLogger } from './utils/logger';
@@ -45,7 +40,6 @@ export async function removeStoredData(store: HostStore): Promise<void> {
     () => PersistenceManager.clearAllPersistenceData({}, removing),
     () => clearPersistedSession({ includeClientId: true, store: removing }),
     () => clientSessionManager.clearClientId(removing),
-    () => removing.remove([UNLOAD_RECORD_KEY, LAST_SAVE_KEY]),
     () => purgeOwnedStorage(removing),
   ]) {
     try {
@@ -78,8 +72,8 @@ let claiming: { userId: string; done: Promise<boolean> } | null = null;
  *
  * The owner becomes nobody first, which stops the other account's open pages from
  * writing, and `userId` last. So a claim that fails on the way rejects and leaves a
- * store the next claim removes again. Where `userId` is the owner already, no write
- * that is refused keeps it out. One claim in flight for a page: whoever asks for the
+ * store the next claim removes again. Where `userId` is the owner already, it writes
+ * nothing. One claim in flight for a page: whoever asks for the
  * same account meanwhile gets that one.
  *
  * `signedIn` asks the host who is signed in: for anybody else this rejects with
@@ -101,34 +95,11 @@ async function claim(userId: string, signedIn?: () => Promise<HostUser | null>):
   return exclusively(async () => {
     const user = signedIn ? await signedIn() : null;
     if (signedIn && user?.id !== userId) throw new SignedInElsewhereError(user);
-    if ((await store.get([DATA_OWNER_KEY]))[DATA_OWNER_KEY] === userId) {
-      await settleUnloadRecord(store, userId).catch((error) =>
-        log.warn('Could not store the unsaved changes of a closed page', error));
-      return false;
-    }
+    if ((await store.get([DATA_OWNER_KEY]))[DATA_OWNER_KEY] === userId) return false;
     log.info('Removing what another account, or nobody recorded, left stored');
     await store.set({ [DATA_OWNER_KEY]: NO_OWNER });
     await removeStoredData(store);
     await store.set({ [DATA_OWNER_KEY]: userId });
     return true;
   });
-}
-
-/** What a closed page had not stored: applied if it is `userId`'s and nothing was saved since, then removed. */
-async function settleUnloadRecord(store: HostStore, userId: string): Promise<void> {
-  const held = await store.get([UNLOAD_RECORD_KEY, LAST_SAVE_KEY]);
-  const record = held[UNLOAD_RECORD_KEY] as UnloadRecord | undefined;
-  if (!record) return;
-  if (record.owner === userId && isLater(record.mark, held[LAST_SAVE_KEY])) {
-    await registerIn(store, Object.keys(record.set));
-    await store.remove(record.remove);
-    // The mark last: with it stored, this is not applied again.
-    const apply = () => store.set({ ...record.set, [LAST_SAVE_KEY]: { ...record.mark, at: Date.now() } });
-    await apply().catch(async (error) => {
-      if (!/quota/i.test(`${error}`)) throw error;
-      await store.remove([UNLOAD_RECORD_KEY]); // What it holds fits in its place.
-      await apply();
-    });
-  }
-  await store.remove([UNLOAD_RECORD_KEY]);
 }

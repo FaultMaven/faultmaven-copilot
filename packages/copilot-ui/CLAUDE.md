@@ -645,17 +645,15 @@ close, reports); delete is the creator's.
   - Claim, fenced write and removal take one Web Lock (`exclusively`). It is the
     innermost: **nothing inside it takes a lock or calls `ownedStorage`**, which
     would wait for the lock its caller holds. Use the store you were given.
-  - A closing page cannot wait for a lock. It leaves its unsaved change in one
-    `set` call, with its owner and its mark (`UNLOAD_RECORD_KEY`). Only a claim
-    reads it: applied if it is the claimer's and later than `LAST_SAVE_KEY`, and
-    removed either way; one the store refuses waits for the next claim, unless it
-    is for lack of room, which the record then makes. Every save removes the
-    emptied keys, stores the rest with that mark last, and then removes the record
-    unless the page has a later change by then. Neither key is in the index:
-    `removeStoredData` names them. Never hydrate from the record, and hydrate
-    through `hydrateStore`, which is no change to save; nor is a sign-out's reset.
-    The page may live on (`beforeunload` is not the end), so its save stays
-    scheduled.
+  - A closing page starts its save and does not wait. What is stored may be behind
+    what the page shows, by the change that was not saved. While the store is full,
+    saves fail, and what changed meanwhile lasts until the page closes.
+  - A rename and a pin are saved at once (`saveNow`), not after a second: a page that
+    closes before the lock is granted still loses them. Before the page has read what
+    is stored, `saveNow` does nothing: it would put less over it.
+  - Hydrate through `hydrateStore`, which is no change to save; nor is a sign-out's
+    reset. A panel mounted again on its page starts its save before it claims, reads
+    after it, and does not read over a change the store refused.
   - A host says a sign-out with `accountSignedOut(userId)` (`index.ts`): with no
     panel mounted nobody hears `subscribeAuthState`. It is ignored only while
     another account is the page's present one.

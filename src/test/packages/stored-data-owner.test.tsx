@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import CopilotPanel, { type InitialCase } from '@faultmaven/copilot-ui/shared/ui/CopilotPanel';
 import { accountSignedOut, CONVERSATION_CACHE_VERSION, debouncedPersist, useAppStore } from '@faultmaven/copilot-ui/lib/state/store';
-import { clearSessionEnding, markSessionEnding } from '@faultmaven/copilot-ui/lib/state/session-epoch';
+import { bumpEpoch, clearSessionEnding, markSessionEnding } from '@faultmaven/copilot-ui/lib/state/session-epoch';
 import { ownedStorage, forgetClaim } from '@faultmaven/copilot-ui/lib/owned-storage';
 import { claimOwnedStorage } from '@faultmaven/copilot-ui/lib/stored-data';
 import { clientSessionManager } from '@faultmaven/copilot-ui/lib/session/client-session-manager';
@@ -24,8 +24,15 @@ import { createStubHost } from '../support/host';
 import { installWebLocks, sharedStore, type Op } from '../support/shared-store';
 
 vi.mock('@faultmaven/copilot-ui/shared/ui/components/ConversationsList', () => ({
-  default: ({ conversationTitles, pinnedCases }: { conversationTitles: Record<string, string>; pinnedCases: Set<string> }) => (
-    <div data-testid="list">{Object.values(conversationTitles).join()} pins:{[...pinnedCases].join()}</div>
+  default: ({ conversationTitles, pinnedCases, onPinToggle, onCaseTitleChange }: {
+    conversationTitles: Record<string, string>; pinnedCases: Set<string>;
+    onPinToggle: (id: string) => void; onCaseTitleChange: (id: string, title: string, source: 'user') => void;
+  }) => (
+    <>
+      <div data-testid="list">{Object.values(conversationTitles).join()} pins:{[...pinnedCases].join()}</div>
+      <button onClick={() => onPinToggle('case-b')}>pin</button>
+      <button onClick={() => onCaseTitleChange('case-a', 'New name', 'user')}>rename</button>
+    </>
   ),
 }));
 vi.mock('@faultmaven/copilot-ui/lib/utils/logger', () => ({
@@ -35,8 +42,6 @@ const { fetchWithTimeout } = vi.hoisted(() => ({ fetchWithTimeout: vi.fn() }));
 vi.mock('@faultmaven/copilot-ui/lib/utils/fetch-timeout', () => ({ fetchWithTimeout }));
 
 const OWNER = 'faultmaven_data_owner_id';
-const RECORD = 'faultmaven_unload_record';
-const LAST_SAVE = 'faultmaven_last_save';
 const ALICE: HostUser = { id: 'alice', username: 'alice', roles: ['user'] };
 const BOB: HostUser = { id: 'bob', username: 'bob', roles: ['user'] };
 const ALICES = 'Disk pressure, of Alice';
@@ -96,6 +101,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   forgetClaim();
   clearSessionEnding();
+  bumpEpoch(); // A page just loaded: what it read for a test before is no session's any more.
   removeWebLocks = installWebLocks();
   rejections = [];
   process.on('unhandledRejection', onRejection);
@@ -564,21 +570,6 @@ describe('a sign-out said on a page that another account signed out on before', 
     await settle();
   };
 
-  it('of an account with a closed page\'s record beside its data: both go', async () => {
-    stage('chrome.storage', stored('bob', BOBS));
-    await mount(BOB);
-    act(() => useAppStore.setState({ conversationTitles: { 'case-a': `${BOBS}, renamed` } }));
-    debouncedPersist.flush();
-    await settle();
-    act(() => useAppStore.setState({ conversationTitles: { 'case-a': `${BOBS}, again` } }));
-    unload();
-    await settle();
-    expect(Object.keys(tabs.data())).toEqual(expect.arrayContaining([RECORD, LAST_SAVE]));
-    act(() => accountSignedOut('bob'));
-    await settle();
-    expect(Object.keys(tabs.data()).sort()).toEqual([...Object.keys(HOSTS), OWNER].sort());
-  });
-
   it.each(['on a page just loaded', 'once somebody has signed out on it'])('late, while the next account\'s panel waits, %s: that opens over its own data and saves', async (where) => {
     if (where !== 'on a page just loaded') await aliceWasHere();
     else stage('chrome.storage', stored('bob', BOBS));
@@ -640,9 +631,8 @@ describe("the former account's open tab", () => {
     await claimOwnedStorage('bob');
     return tabs.browser.ops.length;
   };
-  const withoutRecord = () => { const rest = tabs.data(); delete rest[RECORD]; return JSON.stringify(rest); };
 
-  it.each(['a late write', 'the record it leaves as it closes'])('%s, at any step of the new account\'s claim, is never the new account\'s', async (how) => {
+  it.each(['a late write', 'the save it starts as it closes'])('%s, at any step of the new account\'s claim, is never the new account\'s', async (how) => {
     const steps = await opsOfAClaim();
     expect(steps).toBeGreaterThan(2); // Not an empty loop.
     const shapes = ['chrome.storage', 'localStorage'] as const;
@@ -650,39 +640,23 @@ describe("the former account's open tab", () => {
       stage(shape, {});
       const former = await openTab(ALICE);
       tabs.put(stored('alice', ALICES));
-      let writes: unknown;
+      let written = false;
       const write = () => {
-        writes = how === 'a late write'
-          ? former.owned.ownedStorage.set({ conversationTitles: { 'case-a': ALICES }, late_key: ALICES })
-          : former.owned.leaveUnloadRecord({ set: { conversationTitles: { 'case-a': ALICES } }, remove: [] }, { page: 'former', n: 1, at: Date.now() });
+        written = true;
+        if (how === 'a late write') return void former.owned.ownedStorage.set({ conversationTitles: { 'case-a': ALICES }, late_key: ALICES });
+        former.app.setState({ conversationTitles: { 'case-a': ALICES } });
+        former.save.flush();
       };
       let seen = 0;
       tabs.browser.at = () => { if (seen++ === step) write(); };
-      // The record landing just before the read-back is a claim that fails: the next one removes it.
-      await claimOwnedStorage('bob').catch(() => claimOwnedStorage('bob'));
-      if (writes === undefined) write();
-      await writes;
+      await claimOwnedStorage('bob');
+      if (!written) write();
       await settle();
       tabs.browser.at = () => {};
-      expect(withoutRecord(), `${shape}, step ${step}`).not.toContain(ALICES);
-      await claimOwnedStorage('bob');
+      expect(JSON.stringify(tabs.data()), `${shape}, step ${step}`).not.toContain(ALICES);
       expect(tabs.data(), `${shape}, step ${step}`).toMatchObject({ [OWNER]: 'bob' });
-      expect(JSON.stringify(tabs.data())).not.toContain(ALICES);
     }
   }, 60_000);
-
-  it('a record landing once the new account\'s panel has read its own: not shown, and gone at the next mount', async () => {
-    stage('chrome.storage', {});
-    const former = await openTab(ALICE);
-    const view = await mount(BOB);
-    former.owned.leaveUnloadRecord({ set: { conversationTitles: { 'case-a': ALICES } }, remove: [] }, { page: 'former', n: 1, at: Date.now() });
-    await settle();
-    expect(tabs.data()[RECORD]).toMatchObject({ owner: 'alice' });
-    expect(document.body.textContent).not.toContain(ALICES);
-    view.unmount();
-    await mount(BOB);
-    expect(everywhere()).not.toContain(ALICES);
-  });
 
   it('what it asked to write for the former account is not written once it has turned to the new one', async () => {
     stage('chrome.storage', stored('alice', ALICES));
@@ -714,295 +688,254 @@ describe("the former account's open tab", () => {
   });
 });
 
-describe('what a closing page has not stored', () => {
-  // A clock on which everything is later than what was before it.
-  beforeEach(() => { let now = Date.now(); vi.spyOn(Date, 'now').mockImplementation(() => ++now); });
-  afterEach(() => { vi.mocked(Date.now).mockRestore(); });
-
+describe('a change of the panel\'s state', () => {
   const change = (title: string, app = useAppStore) => app.setState({ conversationTitles: { 'case-a': title }, pinnedCases: new Set(['case-p']) });
-  /** In a page that holds nothing, and nothing to save. */
-  const reopen = async () => {
-    markSessionEnding();
-    act(() => useAppStore.setState({ conversationTitles: {}, pinnedCases: new Set() }));
-    clearSessionEnding();
-    return mount(BOB);
-  };
+  const list = () => screen.getByTestId('list');
 
-  it.each(['chrome.storage', 'localStorage'] as const)('changed and closed at once: there again, by one call made before anything settles (%s)', async (shape) => {
-    stage(shape, stored('bob', BOBS));
-    const view = await mount(BOB);
+  it('not saved as the page closes: its save is started, lands for its owner, and nothing else is left', async () => {
+    stage('chrome.storage', stored('bob', BOBS));
+    await mount(BOB);
+    const before = Object.keys(tabs.data()).sort();
     act(() => change('Renamed'));
-    const ops = tabs.browser.ops.length;
     unload();
-    expect(tabs.browser.ops.slice(ops).map((op) => [op.kind, op.keys])).toEqual([['set', [RECORD]]]);
     await settle();
-    view.unmount();
-    await reopen();
-    expect(screen.getByTestId('list')).toHaveTextContent('Renamed pins:case-p');
-    expect(tabs.data()).not.toHaveProperty(RECORD);
+    expect(tabs.data()).toMatchObject({ [OWNER]: 'bob', conversationTitles: { 'case-a': 'Renamed' }, pinnedCases: ['case-p'] });
+    expect(Object.keys(tabs.data()).sort()).toEqual(before);
   });
 
-  it('a save under way, still waiting for the store: there again', async () => {
+  it('not saved as the page closes, with the store another account\'s by then: dropped', async () => {
+    stage('chrome.storage', stored('alice', ALICES));
+    await mount(ALICE);
+    act(() => change(`${ALICES}, renamed`));
+    await openTab(BOB);
+    tabs.put(stored('bob', BOBS));
+    const before = tabs.data();
+    unload();
+    await settle();
+    expect(tabs.data()).toEqual(before);
+  });
+
+  it('while a session ends: not saved, as the page closes or in its second', async () => {
     stage('chrome.storage', stored('bob', BOBS));
-    const view = await mount(BOB);
+    await mount(BOB);
+    const before = tabs.data();
     act(() => change('Renamed'));
-    let closed = false;
-    tabs.browser.at = (op) => (closed || op.keys.includes(RECORD) ? undefined : new Promise(() => {}));
-    debouncedPersist.flush();
-    await settle();
-    unload();
-    await settle();
-    expect(tabs.data()[RECORD]).toMatchObject({ owner: 'bob', set: { conversationTitles: { 'case-a': 'Renamed' } } });
-    closed = true;
-    view.unmount();
-    removeWebLocks(); removeWebLocks = installWebLocks(); // the page is gone, and its lock with it
-    await reopen();
-    expect(screen.getByTestId('list')).toHaveTextContent('Renamed pins:case-p');
-  });
-
-  it('a later save of another tab of the account stands', async () => {
-    stage('chrome.storage', stored('bob', BOBS));
-    await mount(BOB);
-    const other = await openTab(BOB);
-    act(() => change('Older'));
-    unload();
-    await settle();
-    expect(tabs.data()).toHaveProperty(RECORD);
-    change('Later', other.app);
-    other.save.flush();
-    await settle();
-    expect(tabs.data()).not.toHaveProperty(RECORD);
-    await claimOwnedStorage('bob');
-    expect(tabs.data().conversationTitles).toEqual({ 'case-a': 'Later' });
-  });
-
-  it('with nothing unsaved, while a session ends, and in a page that never claimed: no record', async () => {
-    stage('chrome.storage', stored('bob', BOBS));
-    act(() => change('Unclaimed'));
-    unload();
-    await settle();
-    expect(tabs.data().conversationTitles).toEqual({ 'case-a': 'Unclaimed' });
-    await mount(BOB);
-    debouncedPersist.flush();
-    await settle();
-    unload();
-    await settle();
-    expect(tabs.data()).not.toHaveProperty(RECORD);
-    act(() => change('Ending'));
     markSessionEnding();
+    debouncedPersist.flush();
+    act(() => change('Again'));
     unload();
     await settle();
-    expect(JSON.stringify(tabs.data())).not.toContain('Ending');
+    expect(tabs.data()).toEqual(before);
   });
 
-  it('a save and the removal of the record it replaces: no claim comes between them', async () => {
-    stage('chrome.storage', stored('bob', BOBS));
-    await mount(BOB);
-    const other = await openTab(BOB);
-    act(() => change('Older'));
-    unload();
-    await settle();
-    let claim: Promise<unknown> | undefined;
-    let found: boolean | undefined;
-    tabs.browser.at = (op) => {
-      if (claim && op.kind === 'get' && op.keys.includes(OWNER)) found ??= RECORD in tabs.data();
-      if (op.kind === 'set' && op.keys.includes('conversationTitles')) claim ??= claimOwnedStorage('bob');
-    };
-    change('Later', other.app);
-    other.save.flush();
-    await settle();
-    await claim;
-    expect(found).toBe(false);
-    expect(tabs.data().conversationTitles).toEqual({ 'case-a': 'Later' });
-  });
-
-  it.each(['closes at once', 'lives on, and closes before its save comes round'])(
-    'a change made while a save of an earlier one is under way, in a page that %s: there again', async (how) => {
-      stage('chrome.storage', stored('bob', BOBS));
-      const view = await mount(BOB);
-      let land = () => {};
-      const held = new Promise<void>((resolve) => { land = resolve; });
-      tabs.browser.at = (op) => (op.kind === 'set' && op.keys.includes('conversationTitles') ? held : undefined);
-      act(() => change('First'));
-      debouncedPersist.flush();
-      await settle();
-      act(() => change('Second'));
-      unload();
-      land();
-      await settle();
-      if (how !== 'closes at once') { unload(); await settle(); }
-      view.unmount();
-      await reopen();
-      expect(screen.getByTestId('list')).toHaveTextContent('Second pins:case-p');
-    });
-
-  it.each(['chrome.storage', 'localStorage'] as const)('a page that ends at any step of a save: what it deleted stays deleted, and only a whole save reads as one (%s)', async (shape) => {
-    const deleted = () => useAppStore.setState({ conversationTitles: {}, conversations: {}, pinnedCases: new Set(['case-p']) });
+  it.each(['chrome.storage', 'localStorage'] as const)('whose save stops at any step: every key is as it was, gone as it should be, or new (%s)', async (shape) => {
     const save = async (stopAt: number) => {
       stage(shape, stored('bob', BOBS));
       const view = await mount(BOB);
-      act(deleted);
+      const before = tabs.data();
+      act(() => useAppStore.setState({ conversationTitles: {}, conversations: {}, pinnedCases: new Set(['case-p']) }));
       let seen = 0;
-      const done: Op[] = [];
-      tabs.browser.at = (op) => {
-        if (op.kind === 'set' && op.keys.includes(RECORD)) return;
-        if (seen++ >= stopAt) return new Promise(() => {});
-        done.push(op);
-      };
+      tabs.browser.at = () => (seen++ >= stopAt ? new Promise(() => {}) : undefined);
       debouncedPersist.flush();
       await settle();
-      return { view, done };
-    };
-    const whole = await save(Infinity);
-    whole.view.unmount();
-    expect(whole.done.length).toBeGreaterThan(4);
-    for (let step = 0; step < whole.done.length; step++) {
-      removeWebLocks(); removeWebLocks = installWebLocks(); // the page before is gone, and its lock with it
-      const { view } = await save(step);
-      const { conversationTitles, conversations, pinnedCases } = tabs.data();
-      if (LAST_SAVE in tabs.data()) expect({ conversationTitles, conversations, pinnedCases }, `step ${step}`).toEqual({ pinnedCases: ['case-p'] });
-      unload();
-      await settle();
       view.unmount();
-      tabs.browser.at = () => {};
-      removeWebLocks(); removeWebLocks = installWebLocks();
-      const again = await reopen();
-      expect(screen.getByTestId('list').textContent, `step ${step}`).toBe(' pins:case-p');
-      again.unmount();
+      forgetClaim();
+      removeWebLocks(); removeWebLocks = installWebLocks(); // the page is gone, and its lock with it
+      return { before, steps: seen };
+    };
+    const { steps } = await save(Infinity);
+    const whole = tabs.data();
+    expect(whole).toMatchObject({ pinnedCases: ['case-p'] });
+    expect(whole).not.toHaveProperty('conversations');
+    expect(steps).toBeGreaterThan(2);
+    for (let step = 0; step < steps; step++) {
+      const { before } = await save(step);
+      const now = tabs.data();
+      for (const key of ['conversations', 'conversationCacheVersion', 'conversationTitles', 'pinnedCases', OWNER]) {
+        expect([before[key], whole[key]], `step ${step}, ${key}`).toContainEqual(now[key]);
+      }
+      // What was emptied is gone before anything new is there.
+      if (now.pinnedCases[0] === 'case-p') expect(now).not.toHaveProperty('conversations');
     }
   }, 60_000);
 
-  it('a change made after another page\'s save, by a page that closes at once: there again', async () => {
-    stage('chrome.storage', stored('bob', BOBS));
-    const view = await mount(BOB);
-    const other = await openTab(BOB);
-    change('Earlier', other.app);
-    other.save.flush();
-    await settle();
-    act(() => change('Renamed'));
-    unload();
-    await settle();
-    view.unmount();
-    await reopen();
-    expect(screen.getByTestId('list')).toHaveTextContent('Renamed pins:case-p');
-  });
-
-  it('a page that lived on, failed to save half way, and then closed: there again', async () => {
-    stage('localStorage', stored('bob', BOBS));
-    const view = await mount(BOB);
-    act(() => change('Renamed'));
-    unload();
-    await settle();
-    tabs.browser.at = (op) => { if (op.kind === 'set' && op.keys.includes('pinnedCases')) throw new Error('no'); };
-    debouncedPersist.flush();
-    await settle();
-    tabs.browser.at = () => {};
-    unload();
-    await settle();
-    view.unmount();
-    await reopen();
-    expect(screen.getByTestId('list')).toHaveTextContent('Renamed pins:case-p');
-  });
-
-  it.each(['chrome.storage', 'localStorage'] as const)('a record that leaves no room for what it holds is stored in its own place (%s)', async (shape) => {
-    stage(shape, stored('bob', BOBS));
-    const view = await mount(BOB);
-    act(() => change('Renamed'));
-    unload();
-    await settle();
-    view.unmount();
-    tabs.browser.at = (op) => { if (op.kind === 'set' && op.keys.includes('pinnedCases') && RECORD in tabs.data()) throw new Error('QUOTA_BYTES quota exceeded'); };
-    await reopen();
-    expect(screen.getByTestId('list')).toHaveTextContent('Renamed pins:case-p');
-    expect(tabs.data()).not.toHaveProperty(RECORD);
-  });
-
-  it('the page lives on after all (a stopped navigation): its change is saved as any other', async () => {
-    stage('chrome.storage', stored('bob', BOBS));
-    await mount(BOB);
-    act(() => change('Renamed'));
-    unload();
-    await settle();
-    debouncedPersist.flush();
-    await settle();
-    expect(tabs.data().conversationTitles).toEqual({ 'case-a': 'Renamed' });
-    expect(tabs.data()).not.toHaveProperty(RECORD);
-  });
-
-  it('the page lives on, and another saves meanwhile: that stands, and the change is left once', async () => {
-    stage('chrome.storage', stored('bob', BOBS));
-    const view = await mount(BOB);
-    const other = await openTab(BOB);
-    act(() => change('Older'));
-    unload();
-    await settle();
-    change('Later', other.app);
-    other.save.flush();
-    await settle();
-    unload(); // it leaves again, and then its own save comes round
-    await settle();
-    expect(tabs.browser.ops.filter((op) => op.kind === 'set' && op.keys.includes(RECORD))).toHaveLength(1);
-    debouncedPersist.flush();
-    await settle();
-    view.unmount();
-    await claimOwnedStorage('bob');
-    expect(tabs.data().conversationTitles).toEqual({ 'case-a': 'Later' });
-  });
-
-  it('a save that failed is no newer for having failed: what another tab saved since stands', async () => {
+  it('in two tabs of the account: the last save wins', async () => {
     stage('chrome.storage', stored('bob', BOBS));
     await mount(BOB);
     const other = await openTab(BOB);
-    act(() => change('Older'));
-    change('Later', other.app);
+    act(() => change('First'));
+    change('Second', other.app);
     other.save.flush();
     await settle();
-    tabs.browser.at = (op) => { if (op.keys.includes('conversationTitles')) throw new Error('no'); };
+    expect(tabs.data().conversationTitles).toEqual({ 'case-a': 'Second' });
     debouncedPersist.flush();
     await settle();
-    tabs.browser.at = () => {};
-    unload();
-    await settle();
-    expect(tabs.data()).toHaveProperty(RECORD);
-    await claimOwnedStorage('bob');
-    expect(tabs.data().conversationTitles).toEqual({ 'case-a': 'Later' });
+    expect(tabs.data().conversationTitles).toEqual({ 'case-a': 'First' });
   });
 
-  it('a save that failed half way (a web page writes key by key): there again', async () => {
-    stage('localStorage', stored('bob', BOBS));
-    const view = await mount(BOB);
-    tabs.browser.at = (op) => { if (op.kind === 'set' && op.keys.includes('pinnedCases')) throw new Error('no'); };
-    act(() => change('Renamed'));
-    debouncedPersist.flush();
-    await settle();
-    tabs.browser.at = () => {};
-    unload();
-    await settle();
-    view.unmount();
-    await reopen();
-    expect(screen.getByTestId('list')).toHaveTextContent('Renamed pins:case-p');
-  });
-
-  it.each(['set', 'remove'] as const)('the store refuses every %s: the panel opens, and the change waits for a claim that can store it', async (refused) => {
+  it('made just before the panel closes and opens again on the page: there, and stored', async () => {
     stage('chrome.storage', stored('bob', BOBS));
     const view = await mount(BOB);
     act(() => change('Renamed'));
-    unload();
+    view.unmount();
+    await mount(BOB);
+    expect(list()).toHaveTextContent('Renamed pins:case-p');
+    expect(tabs.data()).toMatchObject({ conversationTitles: { 'case-a': 'Renamed' }, pinnedCases: ['case-p'] });
+  });
+
+  it.each(['Web Locks', 'no Web Locks'])('made just before the panel opens again with another session: stored before that session\'s claim has its turn (%s)', async (locks) => {
+    if (locks !== 'Web Locks') removeWebLocks();
+    stage('chrome.storage', stored('bob', BOBS));
+    const view = await mount(BOB);
+    act(() => change('Renamed'));
+    view.unmount();
+    const host = hostOf(BOB);
+    let atTheClaim: Record<string, unknown> = {};
+    const signedInUser = async () => { atTheClaim = tabs.data(); return BOB; };
+    render(<CopilotPanel host={{ ...host, session: { ...host.session, signedInUser } }} />);
+    await settle();
+    expect(atTheClaim).toMatchObject({ conversationTitles: { 'case-a': 'Renamed' }, pinnedCases: ['case-p'] });
+    expect(list()).toHaveTextContent('Renamed pins:case-p');
+  });
+
+  it('left by a session that a sign-out ended: not saved when the next panel opens', async () => {
+    stage('chrome.storage', stored('bob', BOBS));
+    const view = await mount(BOB);
+    act(() => change('Renamed'));
+    view.unmount();
+    act(() => accountSignedOut('bob'));
+    await mount(BOB);
+    expect(JSON.stringify(tabs.data())).not.toContain('Renamed');
+    expect(tabs.browser.ops.filter((op) => op.kind === 'set' && op.keys.includes('conversationTitles'))).toEqual([]);
+  });
+
+  it('made just before the same session\'s panel opens again, which claims nothing: there', async () => {
+    stage('chrome.storage', stored('bob', BOBS));
+    const host = hostOf(BOB);
+    const view = render(<CopilotPanel host={host} />);
+    await settle();
+    act(() => change('Renamed'));
+    view.unmount();
+    render(<CopilotPanel host={host} />);
+    await settle();
+    expect(list()).toHaveTextContent('Renamed pins:case-p');
+  });
+
+  it('whose save waits for the store as the panel opens again: there', async () => {
+    stage('chrome.storage', stored('bob', BOBS));
+    const view = await mount(BOB);
+    act(() => change('Renamed'));
+    let go = () => {};
+    const held = new Promise<void>((resolve) => { go = resolve; });
+    tabs.browser.at = (op) => (op.kind === 'set' ? held : undefined);
+    debouncedPersist.flush();
+    view.unmount();
+    await mount(BOB);
+    await act(async () => { go(); });
+    await settle();
+    expect(list()).toHaveTextContent('Renamed pins:case-p');
+  });
+
+  it('that a full store refused: there when the panel opens again, and stored with the next one there is room for', async () => {
+    stage('chrome.storage', stored('bob', BOBS));
+    const view = await mount(BOB);
+    tabs.browser.at = (op) => { if (op.kind === 'set') throw new Error('quota'); };
+    act(() => change('Renamed'));
+    debouncedPersist.flush();
     await settle();
     view.unmount();
-    tabs.browser.at = (op) => { if (op.kind === refused && !op.keys.includes('faultmaven_owned_keys')) throw new Error('no'); };
-    const opened = await reopen();
-    expect(screen.queryByRole('alert')).toBeNull();
-    expect(screen.getByTestId('list')).toBeInTheDocument();
-    expect(tabs.data()).toHaveProperty(RECORD);
-
+    await mount(BOB);
+    expect(list()).toHaveTextContent('Renamed pins:case-p');
     tabs.browser.at = () => {};
-    debouncedPersist.flush(); // reading what is stored was no change that would count as later
+    act(() => useAppStore.setState({ titleSources: { 'case-a': 'user' } }));
+    debouncedPersist.flush();
     await settle();
-    opened.unmount();
-    await reopen();
-    expect(screen.getByTestId('list')).toHaveTextContent('Renamed pins:case-p');
-    expect(tabs.data()).not.toHaveProperty(RECORD);
+    expect(tabs.data()).toMatchObject({ conversationTitles: { 'case-a': 'Renamed' }, pinnedCases: ['case-p'] });
+  });
+
+  it('none: another tab\'s save is what the panel shows when it opens again', async () => {
+    stage('chrome.storage', stored('bob', BOBS));
+    const view = await mount(BOB);
+    const other = await openTab(BOB);
+    view.unmount();
+    change('Later', other.app);
+    other.save.flush();
+    await settle();
+    await mount(BOB);
+    expect(list()).toHaveTextContent('Later pins:case-p');
+  });
+});
+
+it('a cache of an older build, read before another account took the store: what that one stored meanwhile stays', async () => {
+  stage('chrome.storage', { ...stored('bob', BOBS), conversationCacheVersion: 1 });
+  let go = () => {};
+  const held = new Promise<void>((resolve) => { go = resolve; });
+  let reading = false;
+  const get = tabs.store.get;
+  vi.spyOn(tabs.store, 'get').mockImplementation(async (keys) => { const read = await get(keys); if (keys.includes('pinnedCases') && !reading) { reading = true; await held; } return read; });
+  await mount(BOB);
+  await openTab(ALICE);
+  tabs.put(stored('alice', ALICES));
+  const before = tabs.data();
+  go();
+  await settle();
+  expect(tabs.data()).toEqual(before);
+});
+
+describe('a pin and a rename', () => {
+  /** No timer runs: what is stored was not waiting for one. */
+  const noSave = () => vi.spyOn(globalThis, 'setTimeout').mockImplementation((() => 1) as never);
+  const turns = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
+  let timers: ReturnType<typeof noSave> | undefined;
+  afterEach(() => { timers?.mockRestore(); });
+  const rename = () => act(async () => { fireEvent.click(screen.getByText('rename')); await turns(); });
+
+  it('are stored without waiting, and so is the title a refused rename goes back to', async () => {
+    stage('chrome.storage', stored('bob', BOBS));
+    let answer = (_status: number) => {};
+    fetchWithTimeout.mockImplementation((url: string) => (url.endsWith('/cases/case-a')
+      ? new Promise((resolve) => { answer = (status) => resolve(wire(status, { detail: 'no' })); }) : wire(404, { detail: 'not here' })));
+    await mount(BOB);
+    timers = noSave();
+    await act(async () => { fireEvent.click(screen.getByText('pin')); await turns(); });
+    expect(tabs.data().pinnedCases).toEqual(['case-a', 'case-b']);
+    await rename();
+    expect(tabs.data()).toMatchObject({ conversationTitles: { 'case-a': 'New name' }, titleSources: { 'case-a': 'user' } });
+    await act(async () => { answer(500); await turns(); });
+    expect(screen.getByTestId('list')).toHaveTextContent(BOBS);
+    expect(tabs.data().conversationTitles).toEqual({ 'case-a': BOBS });
+    expect(tabs.data()).not.toHaveProperty('titleSources');
+  });
+
+  it('before the page has read what is stored: nothing less is put over it', async () => {
+    stage('chrome.storage', stored('bob', BOBS));
+    let go = () => {};
+    const held = new Promise<void>((resolve) => { go = resolve; });
+    tabs.browser.at = (op) => (op.kind === 'get' && op.keys.includes('pinnedCases') ? held : undefined);
+    await mount(BOB);
+    await act(async () => { fireEvent.click(screen.getByText('pin')); });
+    await settle();
+    expect(tabs.data()).toMatchObject({ conversations: messages(BOBS), conversationTitles: { 'case-a': BOBS }, pinnedCases: ['case-a'] });
+    go();
+    await settle();
+  });
+
+  it('a rename refused after the next account opened its panel puts nothing of the former one there', async () => {
+    stage('chrome.storage', stored('alice', ALICES));
+    const routed = fetchWithTimeout.getMockImplementation()!;
+    let refuse = () => {};
+    fetchWithTimeout.mockImplementation((url: string, init?: { method?: string }) => (init?.method === 'PUT'
+      ? new Promise((resolve) => { refuse = () => resolve(wire(500, { detail: 'no' })); }) : routed(url, init)));
+    const view = await mount(ALICE);
+    await rename();
+    await act(async () => { stub.authStateChanged(null); });
+    view.unmount();
+    await settle();
+    await mount(BOB);
+    await act(async () => { refuse(); });
+    debouncedPersist.flush();
+    await settle();
+    expect(everywhere()).not.toContain(ALICES);
   });
 });
 
