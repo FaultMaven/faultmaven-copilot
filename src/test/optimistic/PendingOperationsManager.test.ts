@@ -30,6 +30,33 @@ describe('PendingOperationsManager', () => {
     });
   });
 
+  describe('cleanup by age', () => {
+    const failed = (id: string, caseId: string) => makeOp({ id, status: 'failed', optimisticData: { caseId } });
+
+    it('leaves the failed ones of an archived case, and nothing else', () => {
+      const m = new PendingOperationsManager();
+      m.setCaseArchived('c1', true);
+      m.add(failed('a', 'c1'));
+      m.add({ ...failed('sent', 'c1'), status: 'completed' });
+      m.add(failed('live', 'c2'));
+      m.cleanup(-1);
+      expect(Object.keys(m.getAll())).toEqual(['a']);
+
+      m.setCaseArchived('c1', false);
+      m.cleanup(-1);
+      expect(m.getAll()).toEqual({});
+    });
+
+    it('knows of no archived case after a sign-out', () => {
+      const m = new PendingOperationsManager();
+      m.setCaseArchived('c1', true);
+      m.clear();
+      m.add(failed('a', 'c1'));
+      m.cleanup(-1);
+      expect(m.getAll()).toEqual({});
+    });
+  });
+
   describe('retry', () => {
     it('does NOT overwrite a re-run that marked itself failed (keeps failed state + retry affordance)', async () => {
       const m = new PendingOperationsManager();

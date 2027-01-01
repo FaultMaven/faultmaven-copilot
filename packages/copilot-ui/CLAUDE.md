@@ -163,7 +163,10 @@ call `refreshActiveCase` so the panel shows the case closed; the title rename
 (`titleChangeDeps`, `lib/state/case-title-deps.ts`) rolls back, shows it, reads
 the case back and refetches the list. Every rename failure is a
 `TitleNotChangedError`: "Failed to update title" and why, always a toast (a 401
-opens no sign-in dialog from there); only a case found gone keeps its own. A text-only question on a
+opens no sign-in dialog from there); only a case found gone and a notice keep
+their own. Why is the server's text (`serverText`, which `client.ts` sets on the
+error only when the body has one), else the class's `userMessage`, which also
+stands for a closed or an archived case. A text-only question on a
 closed case is still answered, so it never meets this); `CASE_DELETE_IN_PROGRESS`,
 the turn route's → `CaseDeleteInProgressError` (contract 14.14.0: a delete of the
 case is running and nothing ran; both turn hooks handle it as `CaseTerminalError`,
@@ -191,13 +194,16 @@ messages or `/ui`. 409 `CASE_ARCHIVED` → `CaseArchivedError`, on any route, sa
 the same until the row is read: `caseRefusedAsArchived` marks the case
 (`archivedCaseIds`, memory only) and reads its row, once per refused act. With
 no row the notice has no date; a row that reads live clears the mark and asks
-for the content again. Ask `openCaseArchived`, not the row. Opening it and
-reading `archive` (`handleCaseSelect`) also drops its kept messages and the
-last-open pointer; nothing about being archived is stored, so after an undo it
-opens as live. What no turn carried is listed as "Not sent" (`UnsentList`): the
+for the content again (`undone`: only this fetch puts the rows the server never
+took last; a live one leaves a failed turn in its place). Ask
+`openCaseArchived`, not the row. Whichever read of the open case's row first says
+`archive` (`readCaseBack`) also drops its kept messages, but for rows the server
+never took, and the last-open pointer; nothing about being archived is stored,
+so after an undo it opens as live. What no turn carried is listed as "Not sent" (`UnsentList`): the
 composer's text, paste, page and file, and what the failed operations carried.
 So both turn hooks fail the operation of a turn refused this way and do not
-remove it (`keepFailed`: not dropped by age). The host is NOT told (its page
+remove it; the manager drops no failed operation of a case it knows to be
+archived by age (`setCaseArchived`, set by a refusal and by each row read). The host is NOT told (its page
 would replace the panel), only "Open the record" tells it. 503
 `CASE_ARCHIVE_IN_PROGRESS` → `CaseArchiveInProgressError`: nothing ran, never
 sent again by itself, the Retry sends the same key. The sentences and the rule
@@ -459,10 +465,10 @@ one candidate (a turn commits atomically, #1882), or nothing changes.
 `current_turn` stays 0, so the first turn also commits as turn 1.
 
 **Delivery.** `getCaseConversation` has one call site, `fetchConversationDelta`
-(called by `handleCaseSelect`, and by `reloadCommittedTurn` after
-`IDEMPOTENCY_REPLAY_UNAVAILABLE`), so a notice is seen only when the case is
-re-opened. It resolves whether its merge landed; a call that replaces rows
-chains a fresh fetch after one in flight instead of skipping (the one in flight
+(called by `handleCaseSelect`, by `reloadCommittedTurn` after
+`IDEMPOTENCY_REPLAY_UNAVAILABLE`, and by `readCaseBack` after an undo), so a
+notice is seen only when the case is re-opened. It resolves whether its merge
+landed; a call that replaces rows, or follows an undo, chains a fresh fetch after one in flight instead of skipping (the one in flight
 may predate the commit). Live push needs a structured
 "background job started" marker on the turn response (none exists; no
 SSE/WebSocket). Re-running the delta merge after each turn has been unblocked

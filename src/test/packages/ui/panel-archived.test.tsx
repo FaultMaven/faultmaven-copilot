@@ -9,7 +9,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import CopilotPanel, { type InitialCase } from '@faultmaven/copilot-ui/shared/ui/CopilotPanel';
-import { useAppStore, CONVERSATION_CACHE_VERSION, CONVERSATION_CACHE_VERSION_KEY } from '@faultmaven/copilot-ui/lib/state/store';
+import { useAppStore, debouncedPersist, CONVERSATION_CACHE_VERSION, CONVERSATION_CACHE_VERSION_KEY } from '@faultmaven/copilot-ui/lib/state/store';
 import { setApiTransport } from '@faultmaven/copilot-ui/lib/api/transport';
 import { setHostStore } from '@faultmaven/copilot-ui/lib/host-store';
 import { queryClient } from '@faultmaven/copilot-ui/lib/api/query-client';
@@ -139,6 +139,14 @@ function watchShown(): () => string {
     return shown.join();
   };
 }
+/** Holds a request back until `until`; what it meets is decided then. */
+function hold(method: string, path: string, until: Promise<void>) {
+  const wired = fetchWithTimeout.getMockImplementation()!;
+  fetchWithTimeout.mockImplementation(async (url: string, init: RequestInit = {}) => {
+    if ((init.method ?? 'GET') === method && new URL(url).pathname === CASE_PATH + path) await until;
+    return wired(url, init);
+  });
+}
 const openIt = () => mount({ initialCase: { kind: 'existing', caseId: CASE } });
 async function ask(text: string) {
   fireEvent.change(screen.getByLabelText('Type your message'), { target: { value: text } });
@@ -191,7 +199,7 @@ describe('a case opened and read as archived', () => {
   it('its first reads refused before the row says why: no error in between', async () => {
     let answer = () => {};
     rowHeld = new Promise((resolve) => { answer = resolve; });
-    archiveIt();
+    row = { ...LIVE_ROW, state: 'investigating', archive: ARCHIVE };
     const shown = watchShown();
     await openIt();
     expect(shown()).not.toMatch(/error loading case|no case data/i);
@@ -199,8 +207,36 @@ describe('a case opened and read as archived', () => {
     expect(screen.queryByText(/error loading case|no case data|welcome to faultmaven/i)).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
 
+    // The opening's own read is the row read the refusals ask for.
+    expect(requests(CASE_PATH)).toHaveLength(1);
     await act(async () => { answer(); });
     expect(await screen.findByText(NOTICE)).toBeInTheDocument();
+    await settle();
+    expect(requests(CASE_PATH)).toHaveLength(1);
+  });
+
+  it('its first row read fails, and the one after the refusal says archived: forgotten all the same', async () => {
+    archiveIt();
+    let asked = 0;
+    answers[`GET ${CASE_PATH}`] = () => (asked++ === 0 ? serverDown() : null);
+    await mount({ stored: true });
+    expect(await screen.findByText(NOTICE)).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('why is the disk full?')).toBeNull());
+    expect(caches.data[POINTER]).toBeUndefined();
+    expect(useAppStore.getState().conversations).toEqual({});
+  });
+
+  it('messages that land after the row said archived do not come back', async () => {
+    archiveIt();
+    let answer = () => {};
+    hold('GET', '/messages', new Promise((resolve) => { answer = resolve; }));
+    answers[`GET ${CASE_PATH}/messages`] = () => wire(200, { messages: MESSAGES, total_count: 2 });
+    await openIt();
+    expect(screen.getByText(NOTICE)).toBeInTheDocument();
+    await act(async () => { answer(); });
+    await settle();
+    expect(screen.queryByText('The log volume grew.')).toBeNull();
+    expect(useAppStore.getState().conversations).toEqual({});
   });
 
   it('after an undo the next open is a live case, messages and all', async () => {
@@ -253,17 +289,19 @@ describe('a case archived while it is open', () => {
     expect(composer()).toBeNull();
     expect(screen.getByText('is it the audit log?')).toBeInTheDocument();
     expect(screen.getByText(REFUSED)).toBeInTheDocument();
-    expect(screen.getByText('The log volume grew.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
     expect(screen.queryByText('Make it a runbook')).toBeNull();
     expect(requests(`${CASE_PATH}/turns`, 'POST')).toHaveLength(1);
     // The page around the panel would replace it, and the question with it.
     expect(onCaseChanged).not.toHaveBeenCalled();
 
-    // Opened again, what the server had goes; the question it never took stays.
-    act(() => useAppStore.getState().handleCaseSelect(CASE));
+    // Its row read as archived, what the server had goes; the question it never took stays.
     await waitFor(() => expect(screen.queryByText('The log volume grew.')).toBeNull());
+    expect(caches.data[POINTER]).toBeUndefined();
+    await reopen();
     expect(screen.getByText('is it the audit log?')).toBeInTheDocument();
+    expect(screen.getByText(REFUSED)).toBeInTheDocument();
+    expect(caches.data[POINTER]).toBeUndefined();
   });
 
   it('by an upload: names what was not added, and keeps the pasted text to be copied', async () => {
@@ -293,7 +331,6 @@ describe('a case archived while it is open', () => {
     expect(screen.getByText('This case was archived and is read-only.')).toBeInTheDocument();
     expect(screen.queryByText('Audit log')).toBeNull();
     expect(notSent().getByLabelText('Message')).toHaveValue('half a question');
-    expect(screen.getByText('The log volume grew.')).toBeInTheDocument();
   });
 
   it('by a generated title: the reason, and the case leaves the list', async () => {
@@ -319,6 +356,7 @@ describe('a case archived while it is open', () => {
 const notSent = () => within(screen.getByRole('region', { name: 'Not sent' }));
 /** Nothing on the screen says to try again. */
 const noRetry = () => expect(document.body.textContent).not.toMatch(/again|retry/i);
+const noJson = (status: number) => () => ({ ...wire(status, null), json: async () => { throw new SyntaxError('Unexpected token <'); } });
 const serverDown = () => wire(500, { detail: 'The title service is down.' });
 async function upload(paste: string, question: string) {
   fireEvent.click(screen.getByRole('button', { name: 'Paste data' }));
@@ -404,12 +442,7 @@ describe('what no turn carried, once the case is archived', () => {
   it('an upload on its way is not said to be unsent before its answer', async () => {
     await openIt();
     let answer = () => {};
-    const held = new Promise<void>((resolve) => { answer = resolve; });
-    const wired = fetchWithTimeout.getMockImplementation()!;
-    fetchWithTimeout.mockImplementation(async (url: string, init: RequestInit = {}) => {
-      if (init.method === 'POST' && url.endsWith('/turns')) await held;
-      return wired(url, init);
-    });
+    hold('POST', '/turns', new Promise((resolve) => { answer = resolve; }));
     await upload('ERROR disk full', 'read this');
     archiveIt();
     await refuseContent();
@@ -419,6 +452,101 @@ describe('what no turn carried, once the case is archived', () => {
     await act(async () => { answer(); });
     await settle();
     expect(notSent().getAllByRole('textbox')).toHaveLength(1);
+  });
+
+  it('an upload that fails after the case was found archived: its paste stays, however old', async () => {
+    await openIt();
+    let answer = () => {};
+    hold('POST', '/turns', new Promise((resolve) => { answer = resolve; }));
+    await upload('ERROR disk full', 'read this');
+    archiveIt();
+    await refuseContent();
+    answers[`POST ${CASE_PATH}/turns`] = serverDown;
+    await act(async () => { answer(); });
+    await settle();
+    pendingOpsManager.cleanup(-1);
+    await reopen();
+    expect(notSent().getByLabelText('Pasted text')).toHaveValue('ERROR disk full');
+  });
+
+  it('a failed upload of a case whose row cannot be read: its paste stays, however old', async () => {
+    await openIt();
+    answers[`POST ${CASE_PATH}/turns`] = serverDown;
+    await upload('ERROR disk full', 'read this');
+    archiveIt();
+    answers[`GET ${CASE_PATH}`] = serverDown;
+    await refuseContent();
+    pendingOpsManager.cleanup(-1);
+    await reopen();
+    expect(notSent().getByLabelText('Pasted text')).toHaveValue('ERROR disk full');
+  });
+
+  it('after an undo: a failed turn is dropped by age again, and one sent since is', async () => {
+    await openIt();
+    answers[`POST ${CASE_PATH}/turns`] = serverDown;
+    await upload('ERROR disk full', 'read this');
+    await upload('ERROR inode', 'and this');
+    archiveIt();
+    await refuseContent();
+    pendingOpsManager.cleanup(-1);
+    expect(pendingOpsManager.getByStatus('failed')).toHaveLength(2);
+
+    // Sent since, and archived again: only the one that was not is kept.
+    row = { ...LIVE_ROW, state: 'investigating' };
+    answers = {};
+    await reopen();
+    await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: 'Retry' })[0]); });
+    await settle();
+    archiveIt();
+    await refuseContent();
+    pendingOpsManager.cleanup(-1);
+    expect(Object.values(pendingOpsManager.getAll()).map((op) => op.status)).toEqual(['failed']);
+
+    row = { ...LIVE_ROW, state: 'investigating' };
+    await reopen();
+    pendingOpsManager.cleanup(-1);
+    expect(pendingOpsManager.getAll()).toEqual({});
+  });
+
+  it('an archived case that is then gone: its failed turn is dropped by age', async () => {
+    await openIt();
+    answers[`POST ${CASE_PATH}/turns`] = serverDown;
+    await upload('ERROR disk full', 'read this');
+    archiveIt();
+    await refuseContent();
+    answers[`GET ${CASE_PATH}`] = () => wire(404, { detail: 'Case not found' }, { 'x-error-code': 'CASE_NOT_FOUND' });
+    await reopen();
+    pendingOpsManager.cleanup(-1);
+    expect(pendingOpsManager.getAll()).toEqual({});
+  });
+
+  it('an upload that may have been taken, then refused for good: not sent, with no doubt left', async () => {
+    await openIt();
+    answers[`POST ${CASE_PATH}/turns`] = () => wire(502, {});
+    await upload('ERROR disk full', 'read this');
+    expect(screen.getAllByText(/may not have been added/).length).toBeGreaterThan(0);
+    archiveIt();
+    delete answers[`POST ${CASE_PATH}/turns`];
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retry' })); });
+    await settle();
+    expect(screen.getByText(/Your message and the pasted text were not added to the case\.$/)).toBeInTheDocument();
+    expect(notSent().getByLabelText('Pasted text')).toHaveValue('ERROR disk full');
+  });
+
+  it('a refused question is listed though an older answered one has the same words', async () => {
+    const { unmount } = await openIt();
+    archiveIt();
+    answers[`GET ${CASE_PATH}`] = serverDown; // so the kept messages stay
+    await ask('why is the disk full?');
+    expect(screen.getAllByText('why is the disk full?')).toHaveLength(2);
+    expect(screen.queryByRole('region', { name: 'Not sent' })).toBeNull();
+    // The panel mounted again, with what was stored: the answered one alone.
+    debouncedPersist.flush();
+    await settle();
+    unmount();
+    await openIt();
+    expect(screen.getByText('The log volume grew.')).toBeInTheDocument();
+    expect(notSent().getByLabelText('Message')).toHaveValue('why is the disk full?');
   });
 
   it('a refused question is listed once its bubble is gone (the panel mounted again)', async () => {
@@ -434,8 +562,76 @@ describe('what no turn carried, once the case is archived', () => {
   });
 
   it('a turn that may have been taken is not said to be unsent', () => {
-    const op = { optimisticData: { query: 'q', unsent: { attachments: [], hasQuery: true, ambiguous: true }, request: { files: [new File([], 'a.log')] } } };
-    expect(unsentOf([op as never], [{ question: 'q' } as never])).toEqual([{ what: 'File a.log (it may have been sent)' }]);
+    const op = { id: 'a1', optimisticData: { query: 'q', unsent: { attachments: [], hasQuery: true, ambiguous: true }, request: { files: [new File([], 'a.log')] } } };
+    expect(unsentOf([op as never], [{ id: 'a1' } as never])).toEqual([{ what: 'File a.log (it may have been sent)' }]);
+  });
+});
+
+describe('the toasts that say to try again', () => {
+  const OTHER = 'case-2';
+  const live = { ...LIVE_ROW, state: 'investigating', closure_reason: null, closed_at: null };
+  beforeEach(() => { row = { ...live }; });
+
+  it('stay on a live case', async () => {
+    await openIt();
+    answers[`POST ${CASE_PATH}/turns`] = serverDown;
+    await ask('what grew?');
+    expect(screen.getByRole('alert')).toHaveTextContent(/try again/i);
+  });
+
+  it('go once the case is archived, one that names no case too', async () => {
+    await openIt();
+    // Its toast is a plain sentence: nothing in it says which case it is of.
+    answers[`POST ${CASE_PATH}/turns`] = () => wire(400, { detail: 'Too long.' });
+    await ask('what grew?');
+    expect(screen.getByRole('alert')).toHaveTextContent(/try again/i);
+    archiveIt();
+    await refuseContent();
+    expect(screen.getByText(NOTICE)).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('stay beside an archived case when they are of another one', async () => {
+    const other = { ...live, case_id: OTHER, title: 'Other', archive: ARCHIVE };
+    answers[`GET /api/v1/cases/${OTHER}`] = () => wire(200, other);
+    answers[`GET /api/v1/cases/${OTHER}/ui`] = answers[`GET /api/v1/cases/${OTHER}/messages`] = archivedRefusal;
+    await openIt();
+    let answer = () => {};
+    hold('POST', '/turns', new Promise((resolve) => { answer = resolve; }));
+    answers[`POST ${CASE_PATH}/turns`] = serverDown;
+    await ask('what grew?');
+    act(() => useAppStore.getState().handleCaseSelect(OTHER));
+    await settle();
+    expect(screen.getByText(NOTICE)).toBeInTheDocument();
+    await act(async () => { answer(); });
+    await settle();
+    expect(screen.getByRole('alert')).toHaveTextContent(/try again/i);
+  });
+});
+
+describe('a refusal that lands after a sign-out', () => {
+  it('of the messages: marks nothing', async () => {
+    await openIt();
+    let answer = () => {};
+    hold('GET', '/messages', new Promise((resolve) => { answer = resolve; }));
+    await reopen();
+    archiveIt();
+    await act(async () => { caches.authStateChanged(null); });
+    await act(async () => { answer(); });
+    await settle();
+    expect(useAppStore.getState().archivedCaseIds).toEqual({});
+  });
+
+  it('while the row it would ask for again is being read: asks for nothing', async () => {
+    let answer = () => {};
+    rowHeld = new Promise((resolve) => { answer = resolve; });
+    archiveIt();
+    await openIt();
+    expect(Object.keys(useAppStore.getState().archivedCaseIds)).toEqual([CASE]);
+    await act(async () => { caches.authStateChanged(null); });
+    await act(async () => { answer(); });
+    await settle();
+    expect(requests(CASE_PATH)).toHaveLength(1);
   });
 });
 
@@ -537,6 +733,10 @@ describe('a rename that fails', () => {
     ['the server\'s own text', () => wire(400, { detail: 'A title needs a letter.' }), 'A title needs a letter.'],
     ['that no permission was the reason', () => wire(403, { detail: 'Titles are locked.' }), 'Titles are locked.'],
     ['a server error\'s text', serverDown, 'The title service is down.'],
+    ['a gateway\'s page, no text of the server: our own words', noJson(502), 'FaultMaven server encountered an error.'],
+    ['the same for a 400', noJson(400), 'Please check your input.'],
+    ['an empty body', () => wire(500, {}), 'FaultMaven server encountered an error.'],
+    ['the fields a 422 names', () => wire(422, { detail: [{ loc: ['body', 'title'], msg: 'String too long' }] }), 'String too long'],
   ])('says why: %s', async (_what, answer, said) => {
     await openIt();
     answers[`PUT ${CASE_PATH}`] = answer;
@@ -544,6 +744,7 @@ describe('a rename that fails', () => {
     const toast = await screen.findByRole('alert');
     expect(toast).toHaveTextContent('Failed to update title');
     expect(toast).toHaveTextContent(said);
+    expect(toast).not.toHaveTextContent(/unknown error|HTTP \d/i);
     expect(screen.queryByText('Audit log')).toBeNull();
   });
 

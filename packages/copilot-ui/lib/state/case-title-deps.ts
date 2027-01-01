@@ -6,23 +6,23 @@
 import { updateCaseTitle } from '../api/services/case-service';
 import { ErrorClassifier } from '../errors/classifier';
 import {
-  CaseNotFoundError, CaseVersionConflictError, PermissionError, ServerError, TitleNotChangedError, UnknownError,
-  UserFacingError, ValidationError,
+  CaseArchivedError, CaseNotFoundError, CaseTerminalError, TitleNotChangedError, UserFacingError,
 } from '../errors/types';
 import type { CaseTitleChangeDeps } from './case-title-change';
 import { getEpoch } from './session-epoch';
 import { useAppStore } from './store';
 import { readBackRefusedWrite } from './write-refused';
 
-/** Their own copy names no cause, or speaks of a message: what the server said does. */
-const SERVER_SAYS_WHY = [ServerError, ValidationError, PermissionError, CaseVersionConflictError, UnknownError];
-
-/** A failed rename: why, under one title. Whole: a notice, and a case gone, which the panel says too (one toast). */
+/**
+ * A failed rename: the server's reason, or the class's own words where it gave none and for a closed or
+ * archived case. Shown whole: a notice, and a case gone, which the panel says too (one toast).
+ */
 function titleNotChanged(error: unknown): UserFacingError {
   const own = ErrorClassifier.classify(error);
   if (own.category === 'notice' || own instanceof CaseNotFoundError) return own;
-  const answer = own.originalError?.message || own.message;
-  return new TitleNotChangedError(SERVER_SAYS_WHY.some((cls) => own instanceof cls) ? answer : own.userMessage, own);
+  const { serverText } = (own.originalError ?? {}) as { serverText?: string };
+  const ownWords = own instanceof CaseTerminalError || own instanceof CaseArchivedError;
+  return new TitleNotChangedError((!ownWords && serverText) || own.userMessage, own);
 }
 
 export function titleChangeDeps(

@@ -18,12 +18,12 @@ export const unsentPaste = (text: string): UnsentItem => ({ what: 'Pasted text',
 export const unsentFile = (name: string): UnsentItem => ({ what: `File ${name}` });
 export const unsentMessage = (text: string): UnsentItem => ({ what: 'Message', text });
 
-/** What the failed turns carried. A question still shown in its bubble is not repeated. */
+/** What the failed turns carried. A question whose own row still shows it is not repeated. */
 export function unsentOf(operations: PendingOperation[], rows: OptimisticConversationItem[]): UnsentItem[] {
-  return operations.flatMap(({ optimisticData }) => {
+  return operations.flatMap(({ id, optimisticData }) => {
     const { query, unsent, request } = optimisticData as { query?: string; unsent?: UnsentTurn; request?: TurnRequest };
     const items: UnsentItem[] = [];
-    if (query && unsent?.hasQuery !== false && !rows.some((row) => row.question === query)) items.push(unsentMessage(query));
+    if (query && unsent?.hasQuery !== false && !rows.some((row) => row.id === id)) items.push(unsentMessage(query));
     if (request?.pastedContent) {
       items.push(request.sourceUrl ? unsentPage(request.sourceUrl, request.pastedContent) : unsentPaste(request.pastedContent));
     }

@@ -117,18 +117,19 @@ export interface CasesSlice {
   /**
    * Read the case's messages past the committed local rows and merge them
    * (reconcile, dedup, turn floor). `handleCaseSelect` is its usual caller;
-   * `reloadCommittedTurn` is the other.
+   * `reloadCommittedTurn` and `readCaseBack` (an undo) are the others.
    *
    * Resolves `true` once the merge has landed, `false` when it did not (the
    * fetch failed, the session changed, the case has no backend id yet).
    * `replacing` names local rows the fetched rows stand in for: they are
    * dropped in the same write as the merge, and only if it lands. A call with
    * `replacing` never skips a fetch already in flight (which may have started
-   * before the rows it needs existed): it runs a fresh one after it.
+   * before the rows it needs existed): it runs a fresh one after it. Nor does
+   * `undone`, the read after an undo: rows the server never took go last.
    */
   fetchConversationDelta: (
     caseId: string,
-    options?: { replacing?: readonly string[] }
+    options?: { replacing?: readonly string[]; undone?: boolean }
   ) => Promise<boolean>;
   /**
    * A turn committed but its reply could not be served
@@ -227,15 +228,15 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
     schedule(null); // holds the case's slot synchronously: no second chain
   };
 
-  /** The row read the last opened case started. */
-  let opening: { caseId: string; row: Promise<unknown> } | null = null;
+  /** What the last opened case started: the read of its row, and the writes of its messages and pointer. */
+  let opening: { caseId: string; row: Promise<unknown>; writes: Promise<unknown> } | null = null;
 
   /**
-   * A case opened and read as archived: its messages are not kept, but for rows the server never
-   * took, and it is not the case opened next. `settled`: the open's own writes, which land first.
+   * The open case was read as archived: its messages are not kept, but for rows the server never
+   * took, and it is not the case opened next. The opening's own writes land first.
    */
-  const forgetArchived = async (caseId: string, epoch: number, settled: Promise<unknown>[]): Promise<void> => {
-    await Promise.allSettled(settled);
+  const forgetArchived = async (caseId: string, epoch: number): Promise<void> => {
+    if (opening?.caseId === caseId) await opening.writes;
     if (epoch !== getEpoch()) return;
     set((state) => {
       const { [caseId]: held, ...conversations } = state.conversations;
@@ -375,14 +376,11 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
       // state/closure_reason/closed_at on reopening a terminal case (the
       // ChatWindow /ui sync copies only `state`).
       const row = get().refreshActiveCase(caseId);
-      opening = { caseId, row };
 
       // Both at once: a live case opens in one round trip, an archived one
       // refuses the messages. Known to be archived, they wait for `readCaseBack`.
-      const messages = openCaseArchived(get()) ? Promise.resolve(false) : get().fetchConversationDelta(caseId);
-      void row.then((read) => {
-        if (read?.archive) void forgetArchived(caseId, getEpoch(), [pointerStored, messages]);
-      });
+      const messages = openCaseArchived(get()) ? null : get().fetchConversationDelta(caseId);
+      opening = { caseId, row, writes: Promise.allSettled([pointerStored, messages]) };
     },
 
     fetchConversationDelta: (caseId, options = {}) => {
@@ -398,7 +396,7 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
 
       const inFlight = inFlightDeltaFetches.get(caseId);
       if (inFlight) {
-        if (drop.size > 0) {
+        if (drop.size > 0 || options.undone) {
           // The fetch in flight may have been sent before the rows this caller
           // needs were committed, so its answer cannot stand in for them.
           log.debug('Delta fetch in flight for case; chaining a fresh one', { caseId });
@@ -512,7 +510,7 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
                 sources: kind === 'assistant' ? sourcesToShow(msg.sources) : undefined
               };
             });
-          if (incoming.length > 0 || drop.size > 0) {
+          if (incoming.length > 0 || drop.size > 0 || options.undone) {
             let appended = 0;
             let reconciledCount = 0;
             set((state) => {
@@ -559,25 +557,24 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
               // `existing !== stored` means a row adopted a backend id, which is
               // a state change even when nothing new is appended — returning
               // `state` here would discard it.
-              if (fresh.length === 0 && existing === stored && !dropped) return state;
+              if (fresh.length === 0 && existing === stored && !dropped && !options.undone) return state;
               appended = fresh.length;
               reconciledCount = adopted.size;
 
-              // Rows the server never took (in flight, failed or refused) stay last.
               let splitAt = existing.length;
               for (let i = existing.length - 1; i >= 0; i--) {
-                if (!isCommittedMessage(existing[i])) {
+                if (existing[i].optimistic) {
                   splitAt = i;
                 } else {
                   break;
                 }
               }
-              const committed = existing.slice(0, splitAt);
-              const uncommitted = existing.slice(splitAt);
+              const committed = options.undone ? existing.filter(isCommittedMessage) : existing.slice(0, splitAt);
+              const last = options.undone ? existing.filter((m) => !isCommittedMessage(m)) : existing.slice(splitAt);
               return {
                 conversations: {
                   ...state.conversations,
-                  [caseId]: [...committed, ...fresh, ...uncommitted]
+                  [caseId]: [...committed, ...fresh, ...last]
                 }
               };
             });
@@ -673,7 +670,7 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
           const { [resolvedCaseId]: _read, ...archivedCaseIds } = get().archivedCaseIds;
           set({ archivedCaseIds });
         }
-        if (row.archive) pendingOpsManager.keepFailed(resolvedCaseId);
+        pendingOpsManager.setCaseArchived(resolvedCaseId, Boolean(row.archive));
         if (row.archive && !held?.archive && (!held || held.state === row.state)) {
           void reloadDrivenCaseList(epoch);
         }
@@ -697,8 +694,9 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
           // id-mapping manager's job, not a side effect of hydration.
           return { activeCase: { ...current, ...row, case_id: current.case_id } };
         });
+        if (held && row.archive) void forgetArchived(held.case_id, epoch);
         // Archived until now and live again (an undo): its messages come back.
-        if (held && !row.archive && (refused || held.archive)) void get().fetchConversationDelta(caseId);
+        if (held && !row.archive && (refused || held.archive)) void get().fetchConversationDelta(caseId, { undone: true });
         return { kind: 'row', row };
       } catch (error) {
         // Through the classifier: a labelled 404 (`CASE_NOT_FOUND`) is read
@@ -713,6 +711,7 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
           if (epoch !== getEpoch()) return { kind: 'unread' };
           const open = isOpen(caseId, resolvedCaseId);
           log.warn('Case no longer exists', { caseId: resolvedCaseId, open });
+          pendingOpsManager.setCaseArchived(resolvedCaseId, false);
           set((state) => {
             if (!state.deletingCaseIds[resolvedCaseId]) return {};
             const next = { ...state.deletingCaseIds };
@@ -737,7 +736,7 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
     caseRefusedAsArchived: async (caseId, { read = true } = {}) => {
       const id = realCaseId(caseId);
       set((state) => ({ archivedCaseIds: { ...state.archivedCaseIds, [id]: true as const } }));
-      pendingOpsManager.keepFailed(id);
+      pendingOpsManager.setCaseArchived(id, true);
       if (!read) return;
       const epoch = getEpoch();
       if (opening?.caseId === caseId) await opening.row;

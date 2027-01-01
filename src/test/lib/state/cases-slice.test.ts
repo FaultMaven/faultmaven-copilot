@@ -397,6 +397,59 @@ describe('cases-slice', () => {
     });
   });
 
+  describe('the merge: where rows the server never took stand', () => {
+    const answered = [{ id: 'm1', question: 'why?', turn_number: 1 }, { id: 'm2', response: 'Because.', turn_number: 1 }];
+    // As a failed turn leaves its pair: the question optimistic, the answer failed.
+    const failed = [{ id: 'opt_msg_q', question: 'and now?', optimistic: true }, { id: 'opt_msg_a', response: 'Failed.', failed: true, error: true }];
+    const message = (message_id: string, role: string, turn_number: number) => ({ message_id, role, content: message_id, created_at: '2026-09-01T08:00:00Z', turn_number });
+    const hold = (rows: unknown[]) => useAppStore.setState({ conversations: { 'case-o': rows } } as never);
+    const serve = (...messages: unknown[]) => vi.mocked(api.getCaseConversation).mockResolvedValueOnce({ messages } as never);
+    const ids = () => useAppStore.getState().conversations['case-o'].map((m) => m.id);
+    const fetchLive = () => useAppStore.getState().fetchConversationDelta('case-o');
+
+    // The order before cases could be archived (23c747df9), of a live case.
+    it.each([
+      ['a turn from another window', [message('m3', 'user', 2), message('m4', 'assistant', 2)], ['m1', 'm2', 'opt_msg_q', 'opt_msg_a', 'm3', 'm4']],
+      ['a system notice', [message('n1', 'system', 1)], ['m1', 'm2', 'opt_msg_q', 'opt_msg_a', 'n1']],
+      ['the failed turn, saved after all', [message('and now?', 'user', 2), message('The disk.', 'assistant', 2)], ['m1', 'm2', 'opt_msg_q', 'opt_msg_a', 'and now?', 'The disk.']],
+    ])('live: %s comes after a failed turn', async (_what, incoming, order) => {
+      hold([...answered, ...failed]);
+      serve(...incoming);
+      await fetchLive();
+      expect(ids()).toEqual(order);
+    });
+
+    it('live: it comes before a question on its way', async () => {
+      hold([...answered, { id: 'opt_msg_q', question: 'and now?', optimistic: true }, { id: 'opt_msg_a', optimistic: true, loading: true }]);
+      serve(message('m3', 'user', 2));
+      await fetchLive();
+      expect(ids()).toEqual(['m1', 'm2', 'm3', 'opt_msg_q', 'opt_msg_a']);
+    });
+
+    it('after an undo, with a live fetch in flight: last all the same; and the next live fetch keeps its place', async () => {
+      hold([...answered, ...failed]);
+      useAppStore.setState({ activeCaseId: 'case-o', activeCase: { case_id: 'case-o', state: 'investigating' } } as never);
+      let answer = (_: unknown) => {};
+      vi.mocked(api.getCaseConversation).mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }) as never);
+      serve(); // the read of the undo: nothing the one in flight does not bring
+      const live = fetchLive();
+      await useAppStore.getState().caseRefusedAsArchived('case-o', { read: false });
+      vi.mocked(api.getCase).mockResolvedValueOnce({ case_id: 'case-o', state: 'investigating', archive: null } as never);
+      await useAppStore.getState().readCaseBack('case-o');
+      expect(api.getCaseConversation).toHaveBeenCalledTimes(1);
+
+      answer({ messages: [message('m3', 'user', 2)] });
+      await live;
+      await vi.waitFor(() => expect(api.getCaseConversation).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => expect(ids()).toEqual(['m1', 'm2', 'm3', 'opt_msg_q', 'opt_msg_a']));
+
+      await new Promise((resolve) => setTimeout(resolve, 0)); // that read is over
+      serve(message('m4', 'assistant', 2));
+      await fetchLive();
+      expect(ids()).toEqual(['m1', 'm2', 'm3', 'opt_msg_q', 'opt_msg_a', 'm4']);
+    });
+  });
+
   describe('refreshActiveCase', () => {
     const closedRow = {
       case_id: 'case-h1',

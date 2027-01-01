@@ -20,7 +20,7 @@
  */
 
 import { ErrorClassifier } from '../errors/classifier';
-import { CaseArchivedError, CaseArchiveInProgressError, CaseNotFoundError, CaseTerminalError } from '../errors/types';
+import { CaseArchivedError, CaseArchiveInProgressError, CaseNotFoundError, CaseTerminalError, TitleNotChangedError } from '../errors/types';
 import { CASE_ARCHIVE_IN_PROGRESS_TEXT } from '../cases/archive';
 import { DRIVER_READ_ONLY_NOTICE } from '../cases/driver';
 import { isCaseWriteRefusal, type RefusedWriteReading } from './write-refused';
@@ -40,9 +40,9 @@ export interface CaseTitleChangeDeps {
   persistTitle: (caseId: string, title: string) => Promise<void>;
   /**
    * The write failed. Handed the classified error for a case that is closed,
-   * archived, being archived, or found gone by its read-back; otherwise an
-   * `Error` whose message says why (the driver notice for a case another
-   * account drives, the server's text for anything else).
+   * archived, being archived, or found gone by its read-back, a
+   * `TitleNotChangedError` with the driver notice for a case another account
+   * drives, and the failure itself for anything else.
    */
   onPersistError: (error: unknown) => void;
   /**
@@ -112,7 +112,7 @@ export async function applyCaseTitleChange(
       // which, and the toast says what it found.
       const reading = await deps.readBackRefusal(caseId);
       if (reading === 'gone') deps.onPersistError(new CaseNotFoundError(CaseNotFoundError.USER_MESSAGE, error instanceof Error ? error : undefined));
-      else if (reading === 'driven_by_other') deps.onPersistError(new Error(DRIVER_READ_ONLY_NOTICE));
+      else if (reading === 'driven_by_other') deps.onPersistError(new TitleNotChangedError(DRIVER_READ_ONLY_NOTICE));
       else deps.onPersistError(error);
     } else {
       deps.onPersistError(error);

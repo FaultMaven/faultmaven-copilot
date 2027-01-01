@@ -131,8 +131,11 @@ async function refusalError(response: Response): Promise<Error> {
   }
 
   // The HTTP status is what the classifier reads first.
-  const errorData = await response.json().catch(() => ({ detail: 'Unknown error' }));
-  const error: any = new Error(errorBodyText(errorData) || `HTTP ${response.status}`);
+  // `serverText` is the server's own words or nothing; `message` always says something.
+  const errorData = await response.json().catch(() => undefined);
+  const serverText = errorBodyText(errorData);
+  const error: any = new Error(serverText || (errorData === undefined ? 'Unknown error' : `HTTP ${response.status}`));
+  error.serverText = serverText;
   error.name = 'HTTPError';
   error.status = response.status;
   error.response = { data: errorData };
