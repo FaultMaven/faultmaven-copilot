@@ -75,6 +75,10 @@ export function applyTurnCaseState(
   // reload here would spend two list GETs to answer one question.
   if (stateChanged) return;
 
+  // A turn moves the date of a case that will be archived: read the new one.
+  const { activeCase, refreshActiveCase } = useAppStore.getState();
+  if (activeCase?.archives_at && isTurnCase(activeCase.case_id, caseId)) void refreshActiveCase(caseId);
+
   if (!isTurnCase(useAppStore.getState().activeCaseId, caseId)) {
     log.info('Turn landed on a case that is no longer open', { caseId, caseState });
   }

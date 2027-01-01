@@ -11,6 +11,10 @@ import { OptimisticConversationItem, PendingOperation } from '../../../lib/optim
 import { UserCase, TurnIntent, QuerySource } from '../../../lib/api';
 import { createLogger } from '../../../lib/utils/logger';
 import { DRIVER_READ_ONLY_NOTICE } from '../../../lib/cases/driver';
+import { OPEN_RECORD_LABEL } from '../../../lib/cases/archive';
+import { useAppStore } from '../../../lib/state/store';
+import { openCaseArchived } from '../../../lib/state/slices/cases-slice';
+import { unsentOf } from './UnsentList';
 
 const log = createLogger('ChatInterface');
 
@@ -41,6 +45,8 @@ interface ChatInterfaceProps {
   readOnly?: boolean;
   /** What stands where the composer would be when `readOnly`: why it is read-only. */
   readOnlyNotice?: string;
+  /** Opens the record of an archived case; absent when the notice is another. */
+  onOpenRecord?: () => void;
   setActiveCase?: (updater: (prev: UserCase | null) => UserCase | null) => void;
 }
 
@@ -62,9 +68,11 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
   hasUnsavedNewChat,
   readOnly,
   readOnlyNotice = DRIVER_READ_ONLY_NOTICE,
+  onOpenRecord,
   setActiveCase
 }) => {
   const currentMessages = activeCaseId ? conversations[activeCaseId] || [] : [];
+  const archived = useAppStore(openCaseArchived);
 
   // Check if interaction is allowed — terminal cases allow text Q&A but not evidence
   const isTerminal = !!activeCase && (activeCase.state === 'resolved' || activeCase.state === 'closed');
@@ -109,8 +117,8 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
 
   return (
     <div className="flex flex-col h-full min-h-0 relative">
-      {/* Failed Operations Alert */}
-      {failedOperations.length > 0 && (
+      {/* Failed Operations Alert. Every line speaks of trying again: not of an archived case. */}
+      {failedOperations.length > 0 && !archived && (
         <div className="flex-shrink-0 p-4 space-y-2 bg-fm-surface border-b border-fm-border">
           {failedOperations.map((operation) => {
             const errorInfo = getErrorMessageForOperation(operation);
@@ -173,11 +181,16 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
           className="flex-shrink-0 px-4 py-3 border-t border-fm-border bg-fm-surface text-xs text-fm-text-tertiary"
         >
           {readOnlyNotice}
+          {onOpenRecord && (
+            <button type="button" onClick={onOpenRecord} className="ml-1 text-fm-accent hover:underline">{OPEN_RECORD_LABEL}</button>
+          )}
         </div>
       )}
-      {!readOnly && (
+      {/* Archived: the composer only lists what was not sent. */}
+      {(!readOnly || archived) && (
       <UnifiedInputBar
         ref={composerRef}
+        unsent={archived ? unsentOf(failedOperations, currentMessages) : undefined}
         onBusyChange={setComposerBusy}
         // What is typed or staged belongs to this case (#339).
         caseId={activeCaseId ?? null}

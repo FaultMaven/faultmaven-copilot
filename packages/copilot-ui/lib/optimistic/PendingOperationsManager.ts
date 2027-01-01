@@ -23,6 +23,8 @@ export interface PendingOperation {
 
 export class PendingOperationsManager {
   private operations: Map<string, PendingOperation> = new Map();
+  /** Archived cases: what their failed operations carried is nowhere else, so age does not remove them. */
+  private archivedCases = new Set<string>();
   private cleanupTimer?: ReturnType<typeof setTimeout>;
 
   constructor(private cleanupIntervalMs: number = 300000) { // 5 minutes default
@@ -154,8 +156,9 @@ export class PendingOperationsManager {
       const age = now - operation.createdAt;
       const isOld = age > maxAgeMs;
       const isFinished = operation.status === 'completed' || operation.status === 'failed';
+      const isListed = operation.status === 'failed' && this.archivedCases.has(operation.optimisticData?.caseId);
 
-      if (isOld && isFinished) {
+      if (isOld && isFinished && !isListed) {
         toRemove.push(id);
       }
     });
@@ -170,6 +173,11 @@ export class PendingOperationsManager {
     if (this.operations.size === 0) {
       this.stopCleanupTimer();
     }
+  }
+
+  setCaseArchived(caseId: string, archived: boolean): void {
+    if (archived) this.archivedCases.add(caseId);
+    else this.archivedCases.delete(caseId);
   }
 
   /**
@@ -230,6 +238,7 @@ export class PendingOperationsManager {
    */
   clear(): void {
     this.operations.clear();
+    this.archivedCases.clear();
     this.stopCleanupTimer();
   }
 

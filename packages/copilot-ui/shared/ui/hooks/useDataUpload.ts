@@ -38,6 +38,7 @@ import {
   TurnReplayUnavailableError,
   CaseTerminalError,
   CaseDeleteInProgressError,
+  CaseArchivedError,
   CaseNotFoundError,
   PermissionError,
   isUnlabelledNotFound,
@@ -188,12 +189,14 @@ export function useDataUpload(onCaseChanged?: (caseId: string) => void) {
       if (
         classified instanceof CaseTerminalError ||
         classified instanceof CaseDeleteInProgressError ||
+        classified instanceof CaseArchivedError ||
         classified instanceof CaseNotFoundError
       ) {
-        // The case is resolved or closed, a delete of it is running, or it is
+        // The case is resolved or closed, archived, a delete of it is running, or it is
         // gone (a 404: deleted elsewhere, #384): it takes no new data, and
         // resending the same files can only meet the same answer. No failed op
-        // (so no Retry in the banner); the bubble says why and names what was
+        // (so no Retry in the banner; an archived case's op stays, listed as
+        // not sent with no Retry); the bubble says why and names what was
         // not added, and the case row is read back (a closed case then shows
         // closed, which also turns the attachment controls off; a gone one
         // closes and leaves the list). A refusal that lands after a session
@@ -202,14 +205,18 @@ export function useDataUpload(onCaseChanged?: (caseId: string) => void) {
           log.info('Session changed during turn submission — discarding the refusal', { caseId: targetCaseId });
           return { success: false, message: '', sent: true };
         }
+        const archived = classified instanceof CaseArchivedError;
         const why = classified instanceof CaseTerminalError
           ? 'the case is terminal'
-          : classified instanceof CaseDeleteInProgressError ? 'the case is being deleted' : 'the case no longer exists';
+          : classified instanceof CaseDeleteInProgressError ? 'the case is being deleted'
+            : archived ? 'the case is archived' : 'the case no longer exists';
         log.warn(`Turn refused: ${why}`, { caseId: targetCaseId });
         // A received refusal: nothing was added, definitely.
-        const notAdded = unsentAttachmentsNotice({ ...unsent, ambiguous: false }, { noRetry: true });
+        unsent.ambiguous = false;
+        const notAdded = unsentAttachmentsNotice(unsent, archived ? { noComposer: true } : { noRetry: true });
         const chatError = notAdded ? `${classified.bubbleText}\n\n${notAdded}` : classified.bubbleText;
-        pendingOpsManager.remove(aiMessageId);
+        if (archived) pendingOpsManager.fail(aiMessageId, 'Not sent.', false);
+        else pendingOpsManager.remove(aiMessageId);
         setConversations(prev => ({
           ...prev,
           [targetCaseId]: (prev[targetCaseId] || []).map(item =>
@@ -218,7 +225,8 @@ export function useDataUpload(onCaseChanged?: (caseId: string) => void) {
               : item
           )
         }));
-        void useAppStore.getState().refreshActiveCase(targetCaseId);
+        const store = useAppStore.getState();
+        void (archived ? store.caseRefusedAsArchived(targetCaseId) : store.refreshActiveCase(targetCaseId));
         if (classified instanceof CaseDeleteInProgressError) {
           // The sidebar re-reads past its cache, and the host re-reads the
           // case. Either read can land before the delete commits; a read after
@@ -228,7 +236,7 @@ export function useDataUpload(onCaseChanged?: (caseId: string) => void) {
           notifyCaseChanged(onCaseChanged, targetCaseId);
         }
         showError(classified);
-        return { success: false, message: classified.userMessage, sent: true, refused: true };
+        return { success: false, message: classified.userMessage, sent: true, refused: !archived };
       }
       if (classified instanceof PermissionError || isUnlabelledNotFound(error)) {
         // The server refused this viewer's write (403), or answered a 404 that
@@ -620,7 +628,7 @@ export function useDataUpload(onCaseChanged?: (caseId: string) => void) {
         id: aiMessageId,
         type: 'submit_query',
         status: 'pending',
-        optimisticData: { caseId: targetCaseId, query: userQuestion, unsent },
+        optimisticData: { caseId: targetCaseId, query: userQuestion, unsent, request: turnRequest },
         rollbackFn: () => {
           setConversations(prev => ({
             ...prev,

@@ -7,6 +7,7 @@
   "main": "./index.ts",
   "types": "./index.ts",
   "files": [
+    "archive.ts",
     "config.ts",
     "contract.ts",
     "deleting.ts",

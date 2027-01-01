@@ -42,6 +42,7 @@ export interface ContentAreaProps {
   readOnly?: boolean;
   /** Why it is read-only, shown where the composer would be. */
   readOnlyNotice?: string;
+  onOpenRecord?: () => void;
   /** `source` is required: the transcript sends `chosen`, the composer `typed` (faultmaven#2717). */
   onQuerySubmit: (query: string, intent: TurnIntent | undefined, source: QuerySource) => Promise<QuerySubmitResult>;
   onTurnSubmit: (payload: TurnPayload) => Promise<TurnSubmitResult>;
@@ -70,6 +71,7 @@ const ContentAreaComponent = ({
   failedOperations,
   readOnly,
   readOnlyNotice,
+  onOpenRecord,
   onQuerySubmit,
   onTurnSubmit,
   onDocumentView,
@@ -139,6 +141,7 @@ const ContentAreaComponent = ({
             sessionId={sessionId}
             readOnly={readOnly}
             readOnlyNotice={readOnlyNotice}
+            onOpenRecord={onOpenRecord}
             onQuerySubmit={onQuerySubmit}
             onTurnSubmit={onTurnSubmit}
             failedOperations={failedOperations}

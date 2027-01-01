@@ -36,6 +36,7 @@ import {
 import { isSameComposerCase } from '../../../lib/state/composer-case';
 import { onLazyCaseClaimed } from '../../../lib/state/lazy-case';
 import { PasteDataScratchpad } from './PasteDataScratchpad';
+import { UnsentList, unsentFile, unsentMessage, unsentPage, unsentPaste, type UnsentItem } from './UnsentList';
 import type { QuerySource, TurnIntent } from '../../../lib/api/types';
 
 const log = createLogger('UnifiedInputBar');
@@ -48,7 +49,8 @@ import { INPUT_LIMITS } from '../layouts/constants';
  * and failed keeps its own Retry through the pending operation, so it reports
  * `sent: true`, and the composer clears everything. The exception is a turn the
  * server refused outright (`refused`, a 409 `CASE_TERMINAL`): nothing was stored
- * and there is no Retry, so the composer keeps what was staged.
+ * and there is no Retry, so the composer keeps what was staged. One refused as
+ * archived is not `refused` here: it is listed as not sent (`UnsentList`).
  */
 export type QuerySubmitResult = { sent: boolean };
 
@@ -135,6 +137,9 @@ export interface UnifiedInputBarProps {
    * composer (#339). A host with one fixed case never changes it.
    */
   caseId?: string | null;
+
+  /** Set once the case is archived: only these items are shown, and what is typed or staged, as not sent. */
+  unsent?: UnsentItem[];
 
   // Configuration
   maxLength?: number;
@@ -224,6 +229,7 @@ export function UnifiedInputBar({
   maxLength = INPUT_LIMITS.MAX_QUERY_LENGTH,
   placeholder = "Ask a question or paste data...",
   caseId = null,
+  unsent,
   ref,
   onBusyChange,
 }: UnifiedInputBarProps) {
@@ -847,6 +853,17 @@ export function UnifiedInputBar({
   const hasOpenDraft = showPasteScratchpad && pasteDraft.trim().length > 0;
   const canSubmit = (input.trim() || hasAnyAttachment || hasOpenDraft) && !isProcessing;
 
+  if (unsent) {
+    const paste = showPasteScratchpad ? pasteDraft : stagedPastedContent;
+    // A turn still on its way holds these; its answer says what became of them.
+    const held = isUploadingData ? [] : [
+      ...(input.trim() ? [unsentMessage(input)] : []),
+      ...(paste.trim() ? [unsentPaste(paste)] : []),
+      ...(capturedPageUrl !== null ? [unsentPage(capturedPageUrl, capturedPageContent)] : []),
+      ...(selectedFile ? [unsentFile(selectedFile.name)] : []),
+    ];
+    return <UnsentList items={[...unsent, ...held]} />;
+  }
   return (
     <div
       ref={dropZoneRef}

@@ -84,7 +84,8 @@ UI needed cross-context messaging for, modelled as the fact ("who is signed in
 now, or nobody") rather than the mechanism. The extension sources it from
 `runtime.onMessage` and from its credential key being cleared; a web host
 answers from its own auth layer, because another tab signing out is a real event
-on a web page.
+on a web page. The panel records `session.user` in its store as it mounts, so a
+host does not; a session reported ended is not recorded again.
 
 ### The two module singletons
 
@@ -243,9 +244,9 @@ github:FaultMaven/faultmaven-copilot#<sha>&path:packages/copilot-ui
 pnpm fetches `https://codeload.github.com/FaultMaven/faultmaven-copilot/tar.gz/<sha>`,
 extracts the subdirectory, and records both the tarball and the path in the
 lockfile. The package's `files` list is honoured, so a consumer receives
-`index.ts`; the five root modules a host imports without the entry
-(`contract.ts`, `turn-label.ts`, `deleting.ts`, `user-text.ts` and
-`mermaid-config.ts`);
+`index.ts`; the six root modules a host imports without the entry
+(`contract.ts`, `turn-label.ts`, `deleting.ts`, `archive.ts`, `user-text.ts`
+and `mermaid-config.ts`);
 `lib/`, `shared/`, `types/`, `styles/`, `public/`, `tailwind-preset.cjs`,
 `tsconfig.json` and `config.ts` — and none of this repository's tests, docs
 or extension.

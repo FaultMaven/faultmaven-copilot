@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { useAppStore } from '@faultmaven/copilot-ui/lib/state/store';
 import * as api from '@faultmaven/copilot-ui/lib/api';
+import { bumpEpoch } from '@faultmaven/copilot-ui/lib/state/session-epoch';
 
 vi.mock('wxt/browser', () => ({
   browser: {
@@ -394,6 +395,189 @@ describe('cases-slice', () => {
 
       const conv = useAppStore.getState().conversations['case-7'];
       expect(conv.map((m: any) => m.id)).toEqual(['u250', 'a250']);
+    });
+  });
+
+  describe('the merge: where rows the server never took stand', () => {
+    const answered = [{ id: 'm1', question: 'why?', turn_number: 1 }, { id: 'm2', response: 'Because.', turn_number: 1 }];
+    // As a failed turn leaves its pair: the question optimistic, the answer failed.
+    const failed = [{ id: 'opt_msg_q', question: 'and now?', optimistic: true }, { id: 'opt_msg_a', response: 'Failed.', failed: true, error: true }];
+    const message = (message_id: string, role: string, turn_number: number) => ({ message_id, role, content: message_id, created_at: '2026-09-01T08:00:00Z', turn_number });
+    const hold = (rows: unknown[]) => useAppStore.setState({ conversations: { 'case-o': rows } } as never);
+    const serve = (...messages: unknown[]) => vi.mocked(api.getCaseConversation).mockResolvedValueOnce({ messages } as never);
+    const ids = () => useAppStore.getState().conversations['case-o'].map((m) => m.id);
+    const fetchLive = () => useAppStore.getState().fetchConversationDelta('case-o');
+
+    // The order before cases could be archived (23c747df9), of a live case.
+    it.each([
+      ['a turn from another window', [message('m3', 'user', 2), message('m4', 'assistant', 2)], ['m1', 'm2', 'opt_msg_q', 'opt_msg_a', 'm3', 'm4']],
+      ['a system notice', [message('n1', 'system', 1)], ['m1', 'm2', 'opt_msg_q', 'opt_msg_a', 'n1']],
+      ['the failed turn, saved after all', [message('and now?', 'user', 2), message('The disk.', 'assistant', 2)], ['m1', 'm2', 'opt_msg_q', 'opt_msg_a', 'and now?', 'The disk.']],
+    ])('live: %s comes after a failed turn', async (_what, incoming, order) => {
+      hold([...answered, ...failed]);
+      serve(...incoming);
+      await fetchLive();
+      expect(ids()).toEqual(order);
+    });
+
+    it('live: it comes before a question on its way', async () => {
+      hold([...answered, { id: 'opt_msg_q', question: 'and now?', optimistic: true }, { id: 'opt_msg_a', optimistic: true, loading: true }]);
+      serve(message('m3', 'user', 2));
+      await fetchLive();
+      expect(ids()).toEqual(['m1', 'm2', 'm3', 'opt_msg_q', 'opt_msg_a']);
+    });
+
+    it('after an undo, with a live fetch in flight: last all the same; and the next live fetch keeps its place', async () => {
+      hold([...answered, ...failed]);
+      useAppStore.setState({ activeCaseId: 'case-o', activeCase: { case_id: 'case-o', state: 'investigating' } } as never);
+      let answer = (_: unknown) => {};
+      vi.mocked(api.getCaseConversation).mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }) as never);
+      serve(); // the read of the undo: nothing the one in flight does not bring
+      const live = fetchLive();
+      await useAppStore.getState().caseRefusedAsArchived('case-o', { read: false });
+      vi.mocked(api.getCase).mockResolvedValueOnce({ case_id: 'case-o', state: 'investigating', archive: null } as never);
+      await useAppStore.getState().readCaseBack('case-o');
+      expect(api.getCaseConversation).toHaveBeenCalledTimes(1);
+
+      answer({ messages: [message('m3', 'user', 2)] });
+      await live;
+      await vi.waitFor(() => expect(api.getCaseConversation).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => expect(ids()).toEqual(['m1', 'm2', 'm3', 'opt_msg_q', 'opt_msg_a']));
+
+      await new Promise((resolve) => setTimeout(resolve, 0)); // that read is over
+      serve(message('m4', 'assistant', 2));
+      await fetchLive();
+      expect(ids()).toEqual(['m1', 'm2', 'm3', 'opt_msg_q', 'opt_msg_a', 'm4']);
+    });
+
+    it('refused after another case was opened: marked, and neither row is read again', async () => {
+      let refuse = (_: unknown) => {};
+      for (const case_id of ['case-o', 'case-p']) {
+        vi.mocked(api.getCase).mockResolvedValueOnce({ case_id, state: 'investigating', archive: null } as never);
+      }
+      vi.mocked(api.getCaseConversation).mockReturnValueOnce(new Promise((_, reject) => { refuse = reject; }) as never);
+      useAppStore.getState().handleCaseSelect('case-o');
+      useAppStore.getState().handleCaseSelect('case-p');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      refuse(Object.assign(new Error('archived'), { status: 409, headers: { 'x-error-code': 'CASE_ARCHIVED' } }));
+      await vi.waitFor(() => expect(useAppStore.getState().archivedCaseIds).toEqual({ 'case-o': true }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(vi.mocked(api.getCase).mock.calls).toEqual([['case-o'], ['case-p']]);
+      useAppStore.setState({ archivedCaseIds: {} });
+    });
+
+    it.each([
+      ['the read after an undo', () => useAppStore.getState().fetchConversationDelta('case-o', { undone: true })],
+      ['a committed turn read back', () => useAppStore.getState().reloadCommittedTurn('case-o', ['opt_msg_q'])],
+    ])('%s, waiting for a fetch in flight when the session ends: not sent', async (_what, ask) => {
+      hold([...answered, ...failed]);
+      let answer = (_: unknown) => {};
+      vi.mocked(api.getCaseConversation).mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }) as never);
+      const live = fetchLive();
+      const waiting = ask();
+      bumpEpoch();
+      answer({ messages: [message('m3', 'user', 2)] });
+      expect(await live).toBe(false);
+      expect(await waiting).toBe(false);
+      expect(api.getCaseConversation).toHaveBeenCalledTimes(1);
+      expect(ids()).toEqual(['m1', 'm2', 'opt_msg_q', 'opt_msg_a']);
+    });
+  });
+
+  describe('the merge: a page asked from more rows than are held when it lands', () => {
+    const message = (n: number) => ({ message_id: `m${n}`, role: n % 2 ? 'user' : 'assistant', content: `line ${n}`, created_at: '2026-09-01T08:00:00Z', turn_number: Math.ceil(n / 2) });
+    const all = Array.from({ length: 8 }, (_, i) => message(i + 1));
+    const local = (n: number) => ({ id: `m${n}`, [n % 2 ? 'question' : 'response']: `line ${n}`, turn_number: Math.ceil(n / 2) });
+    const six = [1, 2, 3, 4, 5, 6].map(local);
+    const failed = [{ id: 'opt_msg_q', question: 'and now?', optimistic: true }, { id: 'opt_msg_a', response: 'Failed.', failed: true, error: true }];
+    const hold = (...rows: unknown[]) => useAppStore.setState({ conversations: { 'case-o': rows } } as never);
+    const ids = () => useAppStore.getState().conversations['case-o'].map((m) => m.id);
+    const offsets = () => vi.mocked(api.getCaseConversation).mock.calls.map(([, options]) => options?.offset);
+    /** The next request: `land` answers it, `refuse` fails it. */
+    const request = () => {
+      let land = (_: unknown) => {};
+      let refuse = (_: unknown) => {};
+      vi.mocked(api.getCaseConversation).mockReturnValueOnce(new Promise((resolve, reject) => { land = resolve; refuse = reject; }) as never);
+      return { land: (messages: unknown[]) => land({ messages }), refuse };
+    };
+    const asked = (times: number) => vi.waitFor(() => expect(api.getCaseConversation).toHaveBeenCalledTimes(times));
+    const fetchIt = (options = {}) => useAppStore.getState().fetchConversationDelta('case-o', options);
+
+    it('is not written; asked for once more, from what is held', async () => {
+      const [first, second] = [request(), request()];
+      hold(...six);
+      const done = fetchIt();
+      hold(...failed);
+      first.land(all.slice(6));
+      await asked(2);
+      expect(ids()).toEqual(['opt_msg_q', 'opt_msg_a']);
+      second.land(all);
+      expect(await done).toBe(true);
+      expect(offsets()).toEqual([6, 0]);
+      expect(ids().filter((id) => id.startsWith('m'))).toEqual(all.map((m) => m.message_id));
+    });
+
+    it.each([
+      ['as many', six, ['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8']],
+      ['more, a turn having come in meanwhile', [...six, { id: 'n7', question: 'mine', turn_number: 4 }, { id: 'n8', notice: 'done', turn_number: 4 }], ['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'n7', 'n8', 'm7', 'm8']],
+    ])('rows held: %s: merged, one request', async (_what, held, order) => {
+      const first = request();
+      hold(...six);
+      const done = fetchIt();
+      hold(...held);
+      first.land(all.slice(6));
+      expect(await done).toBe(true);
+      expect(offsets()).toEqual([6]);
+      expect(ids()).toEqual(order);
+    });
+
+    it('the rows go again under the second request: nothing written, no row dropped, no third request', async () => {
+      const [first, second] = [request(), request()];
+      hold(...six, ...failed);
+      const done = fetchIt({ replacing: ['opt_msg_q', 'opt_msg_a'] });
+      hold(...six.slice(0, 4), ...failed);
+      first.land(all.slice(6));
+      await asked(2);
+      hold(...failed);
+      second.land(all.slice(4));
+      expect(await done).toBe(false);
+      expect(offsets()).toEqual([6, 4]);
+      expect(ids()).toEqual(['opt_msg_q', 'opt_msg_a']);
+    });
+
+    it('another opening of the case under the second request joins it: no request of its own', async () => {
+      const [first, second] = [request(), request()];
+      hold(...six);
+      const done = fetchIt();
+      hold();
+      first.land(all.slice(6));
+      await asked(2);
+      useAppStore.getState().handleCaseSelect('case-o');
+      const joined = fetchIt();
+      second.land(all);
+      expect(await Promise.all([done, joined])).toEqual([true, true]);
+      expect(offsets()).toEqual([6, 0]);
+      expect(ids()).toEqual(all.map((m) => m.message_id));
+    });
+
+    it.each([
+      ['the session ends under the second request', () => { bumpEpoch(); }, {}],
+      ['the second request finds the case archived', (refuse: (error: unknown) => void) => {
+        refuse(Object.assign(new Error('archived'), { status: 409, headers: { 'x-error-code': 'CASE_ARCHIVED' } }));
+      }, { 'case-o': true }],
+    ])('%s: nothing written', async (_what, happen, marked) => {
+      const [first, second] = [request(), request()];
+      hold(...six);
+      const done = fetchIt();
+      hold();
+      first.land(all.slice(6));
+      await asked(2);
+      happen(second.refuse);
+      second.land(all);
+      expect(await done).toBe(false);
+      expect(ids()).toEqual([]);
+      expect(useAppStore.getState().archivedCaseIds).toEqual(marked);
+      useAppStore.setState({ archivedCaseIds: {} });
     });
   });
 

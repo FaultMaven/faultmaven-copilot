@@ -20,6 +20,8 @@ import {
   CaseWorkInProgressError,
   CaseDeleteUnavailableError,
   CaseDeleteInProgressError,
+  CaseArchivedError,
+  CaseArchiveInProgressError,
   CaseNotFoundError,
   QuotaExhaustedError,
   OptimisticUpdateError,
@@ -174,6 +176,9 @@ export class ErrorClassifier {
         if (errorCode === 'CASE_DELETE_IN_PROGRESS') {
           return new CaseDeleteInProgressError(error.message, error, context);
         }
+        if (errorCode === 'CASE_ARCHIVED') {
+          return new CaseArchivedError(error.message, error, context);
+        }
 
         // Case version conflict (`CASE_VERSION_CONFLICT`, and an unlabelled
         // 409 such as the close route's `concurrent_update`) — backend OCC
@@ -230,6 +235,9 @@ export class ErrorClassifier {
         // the case is running, so it cleared nothing.
         if (errorCode === 'CASE_DELETE_UNAVAILABLE') {
           return new CaseDeleteUnavailableError(error.message, error, context);
+        }
+        if (errorCode === 'CASE_ARCHIVE_IN_PROGRESS') {
+          return new CaseArchiveInProgressError(CaseArchiveInProgressError.TURN_MESSAGE, error, context);
         }
         return new ServerError(error.message, status, error, context);
 

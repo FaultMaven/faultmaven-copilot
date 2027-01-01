@@ -24,6 +24,6 @@
   },
   // The root modules are named: a door no other included file imports would
   // otherwise escape the strict options above.
-  "include": ["index.ts", "config.ts", "contract.ts", "turn-label.ts", "deleting.ts", "mermaid-config.ts", "user-text.ts", "lib/**/*.ts", "shared/**/*.ts", "shared/**/*.tsx", "types/**/*.ts"],
+  "include": ["index.ts", "config.ts", "contract.ts", "turn-label.ts", "deleting.ts", "archive.ts", "mermaid-config.ts", "user-text.ts", "lib/**/*.ts", "shared/**/*.ts", "shared/**/*.tsx", "types/**/*.ts"],
   "exclude": ["node_modules", "dist"]
 }

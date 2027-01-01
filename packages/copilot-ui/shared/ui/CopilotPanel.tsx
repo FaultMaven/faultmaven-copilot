@@ -14,7 +14,7 @@
  * user, and therefore no state in which it could render a sign-in screen. The
  * invariant is carried by the type rather than by a branch someone maintains.
  */
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { CaseNotFoundError, ErrorHandlerProvider, useErrorHandler, useError } from "../../lib/errors";
 import { ToastContainer } from "./components/Toast";
@@ -30,12 +30,14 @@ import { titleChangeDeps } from "../../lib/state/case-title-deps";
 import { idMappingManager, pendingOpsManager } from "../../lib/optimistic";
 import { bumpEpoch } from "../../lib/state/session-epoch";
 import { CASE_DELETING_NOTICE } from "../../lib/cases/deleting";
+import { CASE_ARCHIVED_TEXT, caseArchivedNotice } from "../../lib/cases/archive";
 import { DRIVER_READ_ONLY_NOTICE } from "../../lib/cases/driver";
-import { isOptimisticId } from "../../lib/utils/data-integrity";
+import type { UserFacingError } from "../../lib/errors/types";
 import { createLogger } from "../../lib/utils/logger";
 import { notifyCaseChanged } from "./hooks/case-changed";
 import { getKnowledgeDocument } from "../../lib/api";
 import { useAppStore, debouncedPersist } from "../../lib/state/store";
+import { openCaseArchived, realCaseId } from "../../lib/state/slices/cases-slice";
 import { queryClient } from "../../lib/api/query-client";
 import { HostAdapterProvider, useHost } from "../host";
 import type { WiredHost } from "../host";
@@ -172,6 +174,7 @@ export default function CopilotPanel({
   onCaseChanged,
   readOnly: hostReadOnly,
 }: CopilotPanelProps) {
+  if (!useSignedInUser(host.session)) return null;
   return (
     // The panel's OWN query client, always, and not one the host passes in.
     //
@@ -200,6 +203,26 @@ export default function CopilotPanel({
       </HostAdapterProvider>
     </QueryClientProvider>
   );
+}
+
+/** Sessions the host reported ended: one mounted again is not signed in again. */
+const endedSessions = new WeakSet<WiredHost['session']>();
+
+/** Records whose panel this is in the store. False, and nothing mounts, until what another user left is gone. */
+function useSignedInUser(session: WiredHost['session']): boolean {
+  const [recorded, setRecorded] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    let mounted = true;
+    const record = () => {
+      if (!mounted || endedSessions.has(session)) return;
+      const purge = useAppStore.getState().recordSignedInUser(session.user);
+      if (purge) void purge.then(record);
+      else setRecorded(session.user.id);
+    };
+    record();
+    return () => { mounted = false; };
+  }, [session]);
+  return recorded === session.user.id;
 }
 
 // Main app content with error handler integration
@@ -260,8 +283,7 @@ function CopilotPanelContent({
   //
   // Who is signed in comes from the host, not from an auth stack this panel
   // runs: `session` is non-nullable, so there is nobody to ask for and nothing
-  // to gate on. The account row reads `session.user` too — the second copy the
-  // store used to hold is gone, so there is no pair that could disagree.
+  // to gate on. The account row reads `session.user` too, as `useSignedInUser` stored it.
   // The panel only ever mounts once its host says the environment is ready, so
   // the session initialises unconditionally here, for this user only.
   const { sessionId, clearSession } = useSessionManagement(true, session.user.id);
@@ -280,7 +302,10 @@ function CopilotPanelContent({
   // rather than repopulating state the sign-out just cleared.
   const applyHostAuthState = useAppStore((state) => state.applyHostAuthState);
   useEffect(
-    () => session.subscribeAuthState(applyHostAuthState),
+    () => session.subscribeAuthState((user) => {
+      if (!user) endedSessions.add(session);
+      applyHostAuthState(user);
+    }),
     [session, applyHostAuthState],
   );
 
@@ -324,19 +349,32 @@ function CopilotPanelContent({
   // more can be added, whoever drives it. The flag is keyed by real id; the
   // pointer may still be the optimistic one.
   const deleting = useAppStore((state) => {
-    const id = state.activeCaseId;
-    if (!id) return false;
-    const realId = isOptimisticId(id) ? idMappingManager.getRealId(id) || id : id;
-    return state.deletingCaseIds[realId] === true;
+    return state.activeCaseId ? state.deletingCaseIds[realCaseId(state.activeCaseId)] === true : false;
   });
+  // Known by a refusal alone (no `archive`), there is no date to say.
+  const archived = useAppStore(openCaseArchived);
+  // Of an archived case, a failed turn's toast would still say to try again.
+  const pastRetry = ({ context, recovery }: UserFacingError): boolean =>
+    archived && recovery.includes('retry') && (!context || context.caseId === realCaseId(activeCaseId ?? ''));
   // Re-reads of a case being deleted belong to this mount.
   useEffect(() => () => useAppStore.getState().stopDeletingRereads(), []);
   const readOnly =
     hostReadOnly ||
     writeDenied ||
     deleting ||
+    archived ||
     (initialCase?.kind === 'existing' && initialCase.readOnly === true);
-  const readOnlyNotice = deleting ? CASE_DELETING_NOTICE : DRIVER_READ_ONLY_NOTICE;
+  const readOnlyNotice = deleting
+    ? CASE_DELETING_NOTICE
+    : activeCase?.archive ? caseArchivedNotice(activeCase.archive.archived_at)
+      : archived ? CASE_ARCHIVED_TEXT : DRIVER_READ_ONLY_NOTICE;
+  // In the Dashboard's dock that page is open already: told of a change, it reads again.
+  const openRecord = () => {
+    if (!activeCaseId) return;
+    const id = realCaseId(activeCaseId);
+    void navigation.dashboard(`/cases/${id}`);
+    notifyHostCaseChanged(id);
+  };
 
   // --- Data Recovery ---
   //
@@ -404,9 +442,10 @@ function CopilotPanelContent({
     prevCaseSnapshotRef.current = next;
     if (isCaseTransition(prev, next)) {
       reconcileActiveCaseState();
-      if (prev.hydrated && next.id) notifyHostCaseChanged(next.id);
+      // Not of an archived case: its page would replace this panel. "Open the record" tells the host.
+      if (prev.hydrated && next.id && !archived) notifyHostCaseChanged(next.id);
     }
-  }, [activeCase?.case_id, activeCase?.state, activeCase?.enterprise_id, reconcileActiveCaseState, notifyHostCaseChanged]);
+  }, [activeCase?.case_id, activeCase?.state, activeCase?.enterprise_id, archived, reconcileActiveCaseState, notifyHostCaseChanged]);
 
   // The open case was found gone (#384): the store has closed it and reloaded
   // the list. Say so, and tell the host, whose own read of the case then meets
@@ -615,6 +654,7 @@ function CopilotPanelContent({
             <ContentArea
               readOnly={readOnly}
               readOnlyNotice={readOnlyNotice}
+              onOpenRecord={archived && !deleting ? openRecord : undefined}
               activeTab={activeTab}
               activeCaseId={activeCaseId || undefined}
               activeCase={activeCase}
@@ -642,7 +682,7 @@ function CopilotPanelContent({
         onError={(error) => log.error('Modal boundary caught error', { error })}
       >
         <ToastContainer
-          activeErrors={getErrorsByType('toast')}
+          activeErrors={getErrorsByType('toast').filter(({ error }) => !pastRetry(error))}
           onDismiss={dismissError}
           position="top-right"
         />

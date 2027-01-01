@@ -118,7 +118,7 @@ describe('applyCaseTitleChange', () => {
       const shown = vi.mocked(deps.onPersistError).mock.calls[0][0];
       expect(shown).toBeInstanceOf(CaseTerminalError);
       expect((shown as CaseTerminalError).recovery).toBe('graceful_degradation');
-      expect(deps.refreshCase).toHaveBeenCalledWith('case-1');
+      expect(deps.refreshCase).toHaveBeenCalledWith('case-1', false);
       // Nothing was saved.
       expect(store.conversationTitles['case-1']).toBe('Prior title');
     });

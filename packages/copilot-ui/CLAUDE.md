@@ -133,10 +133,10 @@ deadline: about 14 over the 660 s fallback with no upload before a 202, about
 so up to about 26 or 78 over the 660 s fallback with no upload; another
 deadline fits more reads or fewer) ·
 `TimeoutError`, `ServerError`, `CaseVersionConflictError`,
-`CaseWorkInProgressError`, `CaseDeleteUnavailableError`,
+`CaseWorkInProgressError`, `CaseDeleteUnavailableError`, `CaseArchiveInProgressError`,
 `RequestInProgressError`, `UnknownError` manual_retry · `ValidationError` user_fix_required ·
 `QuotaExhaustedError`, `TurnReplayUnavailableError`, `CaseTerminalError`,
-`CaseDeleteInProgressError` graceful_degradation ·
+`CaseDeleteInProgressError`, `CaseArchivedError` graceful_degradation ·
 `IdempotencyKeyReuseError` manual_retry (under a fresh key) ·
 `SessionSwitchedError` none (category `notice`; the host's stored session is
 another user's, so the request was not sent and nothing ends; never
@@ -161,8 +161,12 @@ message box (the turn result carries `refused`, so the composer keeps the refuse
 text and attachments instead of clearing), and
 call `refreshActiveCase` so the panel shows the case closed; the title rename
 (`titleChangeDeps`, `lib/state/case-title-deps.ts`) rolls back, shows it, reads
-the case back and refetches the list. Only `CaseTerminalError` is passed through
-there: every other rename failure keeps its old toast. A text-only question on a
+the case back and refetches the list (no read once the session has changed). Every rename failure is a
+`TitleNotChangedError`: "Failed to update title" and why, always a toast (a 401
+opens no sign-in dialog from there); only a case found gone and a notice keep
+their own. Why is the server's text (`serverText`, which `client.ts` sets on the
+error only when the body has one, and never for a 429), else the class's `userMessage`, which also
+stands for a closed or an archived case. A text-only question on a
 closed case is still answered, so it never meets this); `CASE_DELETE_IN_PROGRESS`,
 the turn route's → `CaseDeleteInProgressError` (contract 14.14.0: a delete of the
 case is running and nothing ran; both turn hooks handle it as `CaseTerminalError`,
@@ -181,6 +185,39 @@ or the panel unmounting (`stopDeletingRereads`). Past the cap the flag stands
 until the next read (opening the case again). For either code, both hooks write nothing once the session has
 changed, as the success path); `CASE_VERSION_CONFLICT` and an unlabelled 409 →
 `CaseVersionConflictError`.
+
+**An archived case** (contract 19.13.0, faultmaven#3576) reads `archive` on
+`GET /cases/{id}`. The panel shows it read-only: the notice with "Open the
+record" for the composer, under a deleting notice and over the driver's; the
+title for the header; no card, no suggestions, no Retry, no request for its
+messages or `/ui`. 409 `CASE_ARCHIVED` → `CaseArchivedError`, on any route, says
+the same until the row is read: `caseRefusedAsArchived` marks the case
+(`archivedCaseIds`, memory only) and reads its row, once per refused act. An
+opening whose row reads live and whose messages are refused has one old answer:
+its row is read again, once per opening. With
+no row the notice has no date; a row that reads live clears the mark and asks
+for the content again (`undone`: only this fetch puts the rows the server never
+took last; a live one leaves a failed turn in its place). Ask
+`openCaseArchived`, not the row. Whichever read of the open case's row first says
+`archive` (`readCaseBack`) also drops its kept messages, but for rows the server
+never took, and the last-open pointer, unless it is the open case and reads live
+by then. A fetched page is written only onto at least as many committed rows as
+its offset counted; otherwise it is asked for once more from the rows now held
+(`fetchConversationDelta`). So what removes rows under a pending request
+(`forgetArchived`, the hydrate of a second mount) no longer leaves a tail without
+its head, unless a turn of the user's own is answered before the page lands: the
+turn floor still takes that turn for the edge of a cut conversation
+(faultmaven#3689). Nothing about being archived is stored,
+so after an undo it opens as live. What no turn carried is listed as "Not sent" (`UnsentList`): the
+composer's text, paste, page and file, and what the failed operations carried.
+So both turn hooks fail the operation of a turn refused this way and do not
+remove it; the manager drops no failed operation of a case it knows to be
+archived by age (`setCaseArchived`, set by a refusal and by each row read). The host is NOT told (its page
+would replace the panel), only "Open the record" tells it. 503
+`CASE_ARCHIVE_IN_PROGRESS` → `CaseArchiveInProgressError`: nothing ran, never
+sent again by itself, the Retry sends the same key. The sentences and the rule
+"due" are `lib/cases/archive.ts`; `archives_at` moves with a turn, so
+`applyTurnCaseState` reads the case again.
 
 **A case that is gone is `CaseNotFoundError`** (#384). The API labels the 404
 of a case lookup that came back empty `x-error-code: CASE_NOT_FOUND`, on any
@@ -437,10 +474,10 @@ one candidate (a turn commits atomically, #1882), or nothing changes.
 `current_turn` stays 0, so the first turn also commits as turn 1.
 
 **Delivery.** `getCaseConversation` has one call site, `fetchConversationDelta`
-(called by `handleCaseSelect`, and by `reloadCommittedTurn` after
-`IDEMPOTENCY_REPLAY_UNAVAILABLE`), so a notice is seen only when the case is
-re-opened. It resolves whether its merge landed; a call that replaces rows
-chains a fresh fetch after one in flight instead of skipping (the one in flight
+(called by `handleCaseSelect`, by `reloadCommittedTurn` after
+`IDEMPOTENCY_REPLAY_UNAVAILABLE`, and by `readCaseBack` after an undo), so a
+notice is seen only when the case is re-opened. It resolves whether its merge
+landed; a call that replaces rows, or follows an undo, chains a fresh fetch after one in flight instead of skipping (the one in flight
 may predate the commit). Live push needs a structured
 "background job started" marker on the turn response (none exists; no
 SSE/WebSocket). Re-running the delta merge after each turn has been unblocked
@@ -578,6 +615,10 @@ close, reports); delete is the creator's.
   never settles cannot hold the failure back.
   The failure's message shows, followed by the list's error when the reload
   failed; after 5 s the message goes and the list's error, if any, stays.
+- **Who is looking** is `currentUser` in the store, in every host: the panel
+  records its `session.user` as it mounts (`recordSignedInUser`), renders nothing
+  until another user's data is purged, and never records a session its host
+  reported ended. It does not reload.
 - **Read-only open case** (`lib/cases/driver.ts`): the extension host's
   `useActiveCaseDrivenByOther` (`src/extension/useActiveCaseDriver.ts`)
   passes `readOnly={isDrivenByOther(activeCase, currentUser.id)}`; unknown (a

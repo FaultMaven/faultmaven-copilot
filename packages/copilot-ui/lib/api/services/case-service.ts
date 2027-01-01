@@ -291,7 +291,9 @@ function toUserCase(row: unknown): UserCase {
     ...('deleting' in c ? { deleting: c.deleting === true } : {}),
     // Every `CaseDetail` carries it (16.8.0); a `CaseSummary` row gets no key,
     // so a merge of one keeps the outcome already held.
-    ...('outcome' in c ? { outcome: c.outcome ?? null } : {})
+    ...('outcome' in c ? { outcome: c.outcome ?? null } : {}),
+    ...('archive' in c ? { archive: c.archive ?? null } : {}),
+    ...('archives_at' in c ? { archives_at: c.archives_at ?? null } : {})
   };
 }
 

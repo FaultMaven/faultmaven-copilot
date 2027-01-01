@@ -10,6 +10,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { transformWithEsbuild } from 'vite';
+import * as archive from '@faultmaven/copilot-ui/lib/cases/archive';
 import * as types from '@faultmaven/copilot-ui/lib/errors/types';
 import { UserFacingError, NetworkError } from '@faultmaven/copilot-ui/lib/errors/types';
 import { ErrorClassifier } from '@faultmaven/copilot-ui/lib/errors/classifier';
@@ -93,7 +94,8 @@ describe('error identity survives a real minifier (faultmaven#2341)', () => {
       minifyIdentifiers: true,
     });
     const module: { exports: Record<string, unknown> } = { exports: {} };
-    new Function('module', 'exports', code)(module, module.exports);
+    // Its one runtime import, the sentence of an archived case.
+    new Function('module', 'exports', 'require', code)(module, module.exports, () => archive);
 
     const classes = errorClasses(module.exports);
     expect(classes.map(([key]) => key).sort()).toEqual(errorClasses(types).map(([key]) => key).sort());

@@ -15,6 +15,7 @@ import {
 } from '../../../lib/api';
 import {
   CaseDeleteInProgressError,
+  CaseArchivedError,
   CaseNotFoundError,
   CaseTerminalError,
   CaseVersionConflictError,
@@ -244,12 +245,15 @@ export function useMessageSubmission(onCaseChanged?: (caseId: string) => void) {
           if (
             classified instanceof CaseTerminalError ||
             classified instanceof CaseDeleteInProgressError ||
+            classified instanceof CaseArchivedError ||
             classified instanceof CaseNotFoundError
           ) {
             // The case is resolved or closed (a status change or a file
-            // reclassification), a delete of it is running, or it is gone (a
+            // reclassification), a delete of it is running, it is archived (the
+            // host is not told: its page would replace the panel), or it is gone (a
             // 404: deleted elsewhere, #384): resending can only meet the same
-            // answer. No failed op (so no Retry in the banner); the bubble says
+            // answer. No failed op (so no Retry in the banner; an archived
+            // case's op stays, listed as not sent with no Retry); the bubble says
             // why, and the case row is read back (a closed case then shows
             // closed; a gone one closes and leaves the list). A refusal that
             // lands after a session change writes nothing, as the success path
@@ -258,11 +262,14 @@ export function useMessageSubmission(onCaseChanged?: (caseId: string) => void) {
               log.info('Session changed during turn submission — discarding the refusal', { caseId });
               return;
             }
+            const archived = classified instanceof CaseArchivedError;
             const why = classified instanceof CaseTerminalError
               ? 'the case is terminal'
-              : classified instanceof CaseDeleteInProgressError ? 'the case is being deleted' : 'the case no longer exists';
+              : classified instanceof CaseDeleteInProgressError ? 'the case is being deleted'
+                : archived ? 'the case is archived' : 'the case no longer exists';
             log.warn(`Turn refused: ${why}`, { caseId });
-            pendingOpsManager.remove(aiMessageId);
+            if (archived) pendingOpsManager.fail(aiMessageId, 'Not sent.', false);
+            else pendingOpsManager.remove(aiMessageId);
             setConversations(prev => ({
               ...prev,
               [caseId]: (prev[caseId] || []).map(item =>
@@ -271,7 +278,8 @@ export function useMessageSubmission(onCaseChanged?: (caseId: string) => void) {
                   : item
               )
             }));
-            void useAppStore.getState().refreshActiveCase(caseId);
+            const store = useAppStore.getState();
+            void (archived ? store.caseRefusedAsArchived(caseId) : store.refreshActiveCase(caseId));
             if (classified instanceof CaseDeleteInProgressError) {
               // The sidebar re-reads past its cache, and the host re-reads the
               // case. Either read can land before the delete commits; a read

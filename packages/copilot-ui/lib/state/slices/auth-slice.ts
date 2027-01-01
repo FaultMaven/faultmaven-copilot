@@ -53,6 +53,11 @@ export interface AuthSlice {
    */
   setSignedInUser: (user: HostUser | null) => void;
   /**
+   * The user whose panel is being mounted. Never reloads, and the same user changes
+   * nothing. While another's data is being removed, returns that: ask again after it.
+   */
+  recordSignedInUser: (user: HostUser) => Promise<void> | null;
+  /**
    * The identity CHANGED somewhere else. Fences the session on a sign-out and
    * reloads on an identity switch; see `shouldReloadOnAuthChange`.
    *
@@ -65,6 +70,9 @@ export interface AuthSlice {
 }
 
 export const createAuthSlice: StateCreator<StoreState, [], [], AuthSlice> = (set, get) => {
+  /** The removal of a signed-out user's stored data, while it runs. */
+  let purging: Promise<void> | null = null;
+
   /**
    * The session is over. Leave nothing of it behind.
    *
@@ -121,6 +129,7 @@ export const createAuthSlice: StateCreator<StoreState, [], [], AuthSlice> = (set
       pinnedCases: new Set<string>(),
       writeDeniedCaseIds: {},
       deletingCaseIds: {},
+      archivedCaseIds: {},
       activeCaseId: null,
       activeCase: null,
       hasUnsavedNewChat: true,
@@ -141,7 +150,7 @@ export const createAuthSlice: StateCreator<StoreState, [], [], AuthSlice> = (set
       return;
     }
 
-    void withStore(store, async () => {
+    const purge = withStore(store, async () => {
       try {
         // Stops the keep-alive interval as well as clearing the session keys.
         await get().clearSession();
@@ -188,7 +197,8 @@ export const createAuthSlice: StateCreator<StoreState, [], [], AuthSlice> = (set
         log.warn('Owned-storage purge failed during sign-out', error);
       }
       log.info('Signed out: persisted state and in-memory state cleared');
-    });
+    }).finally(() => { if (purging === purge) purging = null; });
+    purging = purge;
   };
 
   return {
@@ -204,6 +214,15 @@ export const createAuthSlice: StateCreator<StoreState, [], [], AuthSlice> = (set
       // that never reloads, and nothing would be written for the new user.
       clearSessionEnding();
       set({ currentUser: user });
+    },
+
+    recordSignedInUser: (user) => {
+      const prior = get().currentUser;
+      if (prior?.id === user.id) return null;
+      if (prior) signOutLocally();
+      if (purging) return purging;
+      get().setSignedInUser(user);
+      return null;
     },
 
     applyHostAuthState: (user) => {

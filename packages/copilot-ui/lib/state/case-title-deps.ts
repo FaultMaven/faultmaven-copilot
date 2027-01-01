@@ -4,11 +4,26 @@
  * reverting either failure arm left every test passing.
  */
 import { updateCaseTitle } from '../api/services/case-service';
-import { CaseNotFoundError, CaseTerminalError } from '../errors/types';
+import { ErrorClassifier } from '../errors/classifier';
+import {
+  CaseArchivedError, CaseNotFoundError, CaseTerminalError, TitleNotChangedError, UserFacingError,
+} from '../errors/types';
 import type { CaseTitleChangeDeps } from './case-title-change';
 import { getEpoch } from './session-epoch';
 import { useAppStore } from './store';
 import { readBackRefusedWrite } from './write-refused';
+
+/**
+ * A failed rename: the server's reason, or the class's own words where it gave none and for a closed or
+ * archived case. Shown whole: a notice, and a case gone, which the panel says too (one toast).
+ */
+function titleNotChanged(error: unknown): UserFacingError {
+  const own = ErrorClassifier.classify(error);
+  if (own.category === 'notice' || own instanceof CaseNotFoundError) return own;
+  const { serverText } = (own.originalError ?? {}) as { serverText?: string };
+  const ownWords = own instanceof CaseTerminalError || own instanceof CaseArchivedError;
+  return new TitleNotChangedError((!ownWords && serverText) || own.userMessage, own);
+}
 
 export function titleChangeDeps(
   showError: (error: unknown) => void,
@@ -22,20 +37,13 @@ export function titleChangeDeps(
     setConversationTitles: (updater) => useAppStore.getState().setConversationTitles(updater),
     setTitleSources: (updater) => useAppStore.getState().setTitleSources(updater),
     persistTitle: updateCaseTitle,
-    // Only a 409 CASE_TERMINAL and a case found gone are shown as their own
-    // class. Every other failure keeps the toast it had: passing any
-    // classified error through would turn a 401's AuthenticationError into the
-    // blocking sign-in modal.
-    onPersistError: (error) => showError(error instanceof CaseTerminalError || error instanceof CaseNotFoundError ? error : {
-      title: 'Failed to update title',
-      message: error instanceof Error ? error.message : 'Unknown error',
-      type: 'error'
-    }),
+    onPersistError: (error) => showError(titleNotChanged(error)),
     // The active case's row is read back; the list is refetched too, so a
     // renamed case that is not the active one moves to its closed group.
-    refreshCase: (caseId) => {
+    refreshCase: (caseId, archived) => {
+      if (epoch !== getEpoch()) return;
       const state = useAppStore.getState();
-      void state.refreshActiveCase(caseId);
+      void (archived ? state.caseRefusedAsArchived(caseId) : state.refreshActiveCase(caseId));
       state.triggerRefreshSessions();
     },
     readBackRefusal: (caseId) => readBackRefusedWrite(caseId, epoch),
