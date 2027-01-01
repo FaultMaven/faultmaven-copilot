@@ -1,7 +1,8 @@
-import { AuthenticationError, CredentialUnavailableError, SessionExpiredError, UserFacingError } from '../errors/types';
+import { AuthenticationError, CredentialUnavailableError, SessionExpiredError, SessionSwitchedError, UserFacingError } from '../errors/types';
 import { getAuthHeaders } from './fetch-utils';
 import { clearPersistedSessionIf, refreshSession } from './session-core';
 import { handleAuthError } from './auth-verdict';
+import { getEpoch } from '../state/session-epoch';
 import { createLogger } from '../utils/logger';
 import { fetchWithTimeout } from '../utils/fetch-timeout';
 import { errorBodyText } from '../errors/error-body';
@@ -80,6 +81,7 @@ export async function authenticatedFetchWithRetry(
   options: RequestInit = {},
   timeoutMs?: number
 ): Promise<Response> {
+  const epoch = getEpoch();
   try {
     return await authenticatedFetch(url, options, timeoutMs);
   } catch (error) {
@@ -92,6 +94,7 @@ export async function authenticatedFetchWithRetry(
         // No owner: waits for an ensure in flight, so the retry carries its
         // X-Session-Id, and never mints itself.
         await refreshSession();
+        if (epoch !== getEpoch()) throw new SessionSwitchedError();
 
         // Retry the request with the same options
         return await authenticatedFetch(url, options, timeoutMs);

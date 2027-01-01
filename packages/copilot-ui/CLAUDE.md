@@ -647,7 +647,8 @@ close, reports); delete is the creator's.
     would wait for the lock its caller holds. Use the store you were given.
   - A closing page starts its save and does not wait. What is stored may be behind
     what the page shows, by the change that was not saved. While the store is full,
-    saves fail, and what changed meanwhile lasts until the panel closes.
+    saves fail, and what changed meanwhile lasts until the panel closes, or has read
+    after it opened again.
   - A rename and a pin are saved at once (`saveNow`), not after a second: a page that
     closes before the lock is granted still loses them. Before the page has read what
     is stored, `saveNow` does nothing: it would put less over it.
@@ -656,7 +657,8 @@ close, reports); delete is the creator's.
     after it; a change made meanwhile is saved first too, and read again. What the
     first mount reads replaces a pin or a rename made in that moment.
   - A write into the store after an `await` checks the epoch taken before it, also
-    where only the component that asked is gone: store actions outlive it.
+    where only the component that asked is gone: store actions outlive it. So does a
+    request before it goes out again: the transport is by then the next account's.
   - A host says a sign-out with `accountSignedOut(userId)` (`index.ts`): with no
     panel mounted nobody hears `subscribeAuthState`. It is ignored only while
     another account is the page's present one.

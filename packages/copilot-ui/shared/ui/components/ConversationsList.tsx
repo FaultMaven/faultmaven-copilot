@@ -254,7 +254,7 @@ export function ConversationsList({
       });
 
       const { title, source } = await generateCaseTitle(resolvedCaseId, { max_words: 8 });
-      if (epoch !== getEpoch()) return; // Of a session that is over: not the next account's.
+      if (epoch !== getEpoch()) return useAppStore.getState().triggerRefreshSessions(); // Whoever is here now reads their own list.
 
       const newTitle = (title || '').trim();
       if (!newTitle) {
@@ -354,7 +354,7 @@ export function ConversationsList({
       log.info('Deleting case', { caseId });
 
       await deleteCaseApi(caseId);
-      if (epoch !== getEpoch()) return; // What is opened next below is the next account's page.
+      if (epoch !== getEpoch()) return useAppStore.getState().triggerRefreshSessions(); // And nothing is opened in their page.
 
       // Success - case deleted
       log.info('Case deleted successfully', { caseId });

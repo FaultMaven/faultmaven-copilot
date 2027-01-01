@@ -1,6 +1,7 @@
 
 import { ErrorClassifier } from '../errors/classifier';
-import { hasServerDirectedWait, UserFacingError, ErrorContext } from '../errors/types';
+import { hasServerDirectedWait, SessionSwitchedError, UserFacingError, ErrorContext } from '../errors/types';
+import { getEpoch } from '../state/session-epoch';
 import { retryWithBackoff, RetryOptions } from './retry';
 
 export interface ResilientOperationOptions<T> {
@@ -107,7 +108,9 @@ export async function resilientOperation<T>(
 ): Promise<T> {
   const { operation, context, retryOptions = {}, onError, onFailure, idempotent = true, deadlineMs, waitFor } = options;
 
+  const epoch = getEpoch();
   const performOperation = async () => {
+    if (epoch !== getEpoch()) throw new SessionSwitchedError(); // It would go out as whoever signed in since.
     return await operation();
   };
 

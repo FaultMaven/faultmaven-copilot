@@ -6,6 +6,7 @@ import { authenticatedFetchWithRetry, prepareBody } from "../client";
 import { createLogger } from "../../utils/logger";
 import { credentialWaitMs, turnTimingFor } from "../../utils/keyed-turn-retry";
 import { caseCacheManager } from "../../cache/case-cache";
+import { getEpoch } from "../../state/session-epoch";
 import { isRetryableError } from "../../utils/retry";
 import { AuthenticationError, CaseNotFoundError, CredentialUnavailableError, isUnlabelledNotFound, SessionExpiredError, SessionSwitchedError } from "../../errors/types";
 import {
@@ -756,6 +757,7 @@ export async function submitTurn(
   options?: { signal?: AbortSignal; idempotencyKey?: string; deadlineLeftMs?: number; onAccepted?: () => void }
 ): Promise<TurnResponse> {
   const calledAt = Date.now();
+  const epoch = getEpoch();
   const signal = options?.signal;
   const idempotencyKey = options?.idempotencyKey;
   if (signal?.aborted) throw createAbortError();
@@ -825,6 +827,7 @@ export async function submitTurn(
       // Caller cancelled (e.g. the side panel unmounted) — stop polling now
       // rather than continuing to hammer the job endpoint for up to 10 minutes.
       if (signal?.aborted) throw createAbortError();
+      if (epoch !== getEpoch()) throw new SessionSwitchedError();
       let json: any;
       try {
         // authenticatedFetchWithRetry throws an enriched HTTPError on any non-OK

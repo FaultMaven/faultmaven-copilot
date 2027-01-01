@@ -124,7 +124,6 @@ export function useDataRecovery(
 
         // Changed since: once more. It ends: nothing here is a change, and a reply lands whole. No await from here to the hydrate.
         if (epoch === getEpoch() && saveNow() !== saved) return loadPersistedDataWithRecovery();
-
         log.debug('Retrieved from storage', {
           titleCount: stored.conversationTitles ? Object.keys(stored.conversationTitles).length : 0,
           conversationCount: stored.conversations ? Object.keys(stored.conversations).length : 0,
@@ -170,12 +169,11 @@ export function useDataRecovery(
         // starts each session empty and in-flight/failed turns are reconciled from
         // the backend on case open.
 
-        // A turn sent since is in no save. One that was there before is not kept: the close cut it off.
+        // A turn sent since is in no save. One from before is not kept: the close cut it off, or its rows come with the next fetch.
         for (const [caseId, rows] of Object.entries(useAppStore.getState().conversations)) {
           const sent = rows.filter((row) => !shown.has(row.id) && !isCommittedMessage(row));
           if (sent.length > 0) recoveredData.conversations[caseId] = [...(recoveredData.conversations[caseId] ?? []), ...sent];
         }
-
         // Hydrate the Zustand store
         hydrateStore({
           conversationTitles: recoveredData.conversationTitles,
