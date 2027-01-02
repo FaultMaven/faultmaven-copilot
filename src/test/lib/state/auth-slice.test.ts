@@ -92,20 +92,25 @@ describe('applyHostAuthState', () => {
     expect(getEpoch()).not.toBe(before);
   });
 
-  it.each(['applyHostAuthState', 'setSignedInUser'] as const)('%s fences the session BEFORE another identity is set', (say) => {
+  it.each(['applyHostAuthState', 'setSignedInUser'] as const)('%s fences the session BEFORE another identity is set, and drops it from the store', (say) => {
     const before = getEpoch();
-    const seen: number[] = [];
-    const unsubscribe = useAppStore.subscribe((state) => { if (state.currentUser?.id === userB.id) seen.push(getEpoch()); });
+    const seen: unknown[] = [];
+    useAppStore.setState({ sessionId: 's-a', isSessionInitialized: true, sessionError: 'of A' });
+    const unsubscribe = useAppStore.subscribe((state) => {
+      if (state.currentUser?.id === userB.id) seen.push([getEpoch(), state.sessionId, state.isSessionInitialized, state.sessionError]);
+    });
 
     useAppStore.getState()[say](userB);
     unsubscribe();
 
-    expect(seen).toEqual([before + 1]);
+    expect(seen).toEqual([[before + 1, null, false, null]]); // And nothing of A's session is seen with B.
   });
 
   it.each(['applyHostAuthState', 'setSignedInUser'] as const)('%s fences nothing for the same identity, nor for the first', (say) => {
     const before = getEpoch();
+    useAppStore.setState({ sessionId: 's-a', isSessionInitialized: true });
     useAppStore.getState()[say](userA);
+    expect(useAppStore.getState()).toMatchObject({ sessionId: 's-a', isSessionInitialized: true });
     useAppStore.setState({ currentUser: null });
     useAppStore.getState()[say](userA);
 

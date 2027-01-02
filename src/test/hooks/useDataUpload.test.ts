@@ -13,7 +13,7 @@ import {
   SessionExpiredError,
   SessionSwitchedError,
 } from '@faultmaven/copilot-ui/lib/errors/types';
-import { bumpEpoch } from '@faultmaven/copilot-ui/lib/state/session-epoch';
+import { bumpEpoch, clearSessionEnding } from '@faultmaven/copilot-ui/lib/state/session-epoch';
 import { authenticatedFetchWithRetry } from '@faultmaven/copilot-ui/lib/api/client';
 import { setApiTransport } from '@faultmaven/copilot-ui/lib/api/transport';
 import { ErrorClassifier } from '@faultmaven/copilot-ui/lib/errors/classifier';
@@ -823,6 +823,22 @@ describe('useDataUpload — a submission that never reached a case says what was
     expect(refreshSession).toHaveBeenCalledTimes(1);
     expect(outcome.sent).toBe(true);
     expect(api.createCase).toHaveBeenCalled();
+  });
+
+  it('the session of an account that another replaced, with no sign-out between, is not taken for the next one\'s', async () => {
+    vi.stubGlobal('location', { reload: vi.fn() }); // Asked for, and late.
+    const refreshSession = vi.fn(async () => 'session-of-bob');
+    useAppStore.setState({ currentUser: { id: 'alice', username: 'alice', roles: [] }, sessionId: 'session-of-alice', refreshSession });
+    useAppStore.getState().applyHostAuthState({ id: 'bob', username: 'bob', roles: [] });
+    (api.createCase as any).mockResolvedValue({ case_id: 'case-new', state: 'inquiry' });
+    (api.submitTurn as any).mockResolvedValue(okTurnResponse);
+
+    await submit({ files: [file('app.log')], query: 'why?' });
+    useAppStore.setState({ currentUser: null });
+    clearSessionEnding();
+    vi.unstubAllGlobals();
+
+    expect(refreshSession).toHaveBeenCalledTimes(1);
   });
 
   it('no session it cannot ensure tells the user and reports sent: false', async () => {

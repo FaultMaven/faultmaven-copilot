@@ -137,6 +137,26 @@ describe('a mint the session outlived', () => {
     await expect(refreshed).resolves.toBeNull();
   });
 
+  it.each([['its session', () => minted('s1', 'u1')], ['its failure', () => reply(500)]])(
+    'puts nothing of %s into the store of the account that replaced it', async (_what, answer) => {
+      vi.stubGlobal('location', { reload: vi.fn() });
+      pkg.useAppStore.setState({ currentUser: { id: 'u1', username: 'u1', roles: [] } });
+      const mint = deferred();
+      fetchWithTimeout.mockImplementation((url: string) => (url === MINT ? mint.promise : reply(200)));
+      const started = init();
+      await settle();
+      expect(mints()).toHaveLength(1);
+
+      pkg.useAppStore.getState().applyHostAuthState({ id: 'u2', username: 'u2', roles: [] });
+      mint.resolve(answer());
+      await started;
+      vi.unstubAllGlobals();
+
+      expect(pkg.useAppStore.getState()).toMatchObject({ currentUser: { id: 'u2' }, sessionId: null, isSessionInitialized: false, sessionError: null });
+      expect(stub.data.sessionId).toBeUndefined();
+    },
+  );
+
   it('stores nothing when the session ends during the slice read-back', async () => {
     let reads = 0;
     stub.get.mockImplementation(async (keys: string[]) => {
@@ -304,6 +324,33 @@ describe('the ensure scheduler', () => {
     expect(mints()).toHaveLength(2);
   });
 
+  /** Refused until one retry waits from 585 s to 645 s; the heartbeat's tick at 600 s is answered `tick`. */
+  const aTickWhileARetryWaits = async (tick: () => Response) => {
+    fetchWithTimeout.mockResolvedValue(reply(500));
+    await init();
+    await runFor(HEARTBEAT_MS - 1_000);
+    const count = mints().length;
+    fetchWithTimeout.mockImplementationOnce(async () => tick()).mockResolvedValue(minted('s1', 'u1'));
+    await runFor(1_000);
+    expect(mints()).toHaveLength(count + 1);
+    expect(vi.getTimerCount()).toBe(2); // The heartbeat's, and still one retry's.
+    return async (seconds: number) => {
+      await runFor((seconds - 1) * 1_000);
+      expect(mints()).toHaveLength(count + 1);
+      await runFor(1_000);
+      expect(mints()).toHaveLength(count + 2);
+      expect(pkg.useAppStore.getState().sessionId).toBe('s1');
+    };
+  };
+
+  it.each([['puts off a retry that waits already, to the longer wait the server directs', () => limited(100), 100],
+    ['leaves it for a shorter one', () => limited(20), 45], ['leaves it for a failure with none', () => reply(500), 45]])(
+    '%s', async (_what, tick, seconds) => {
+      const mintsAfter = await aTickWhileARetryWaits(tick);
+      await mintsAfter(seconds);
+    },
+  );
+
   it('caps an enormous Retry-After at the longest wait the client sits through: one retry, not a loop', async () => {
     fetchWithTimeout.mockResolvedValue(limited(3_000_000)); // past what a timer can hold
     await init();
@@ -422,6 +469,18 @@ describe("while the stored data is not this page's account's", () => {
     await runFor(HEARTBEAT_MS - 45_000); // The tick, which finds none.
     stub.data[pkg.DATA_OWNER_KEY] = 'u1';
     await mintsAfter(15, 2);
+  });
+
+  it("keeps the session it has, in the store too, while another page claims the account's data", async () => {
+    pkg.writeOnlyFor('u1');
+    stub.data[pkg.DATA_OWNER_KEY] = 'u1';
+    await init();
+    stub.data[pkg.DATA_OWNER_KEY] = '';
+    delete stub.data.sessionId; // What a claim removes.
+    await runFor(1.5 * HEARTBEAT_MS, 15_000);
+
+    expect(mints()).toHaveLength(1);
+    expect(pkg.useAppStore.getState()).toMatchObject({ sessionId: 's1', isSessionInitialized: true, sessionError: null });
   });
 
   /** A claim is under way, and the page's first mint out: what it answers can be stored by nobody here. */

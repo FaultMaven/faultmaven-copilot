@@ -12,9 +12,9 @@ This file holds the rules that constrain code *inside* the package.
   read the API address themselves, and throw `SessionSwitchedError` instead of
   sending once the epoch has moved. It moves at a sign-out, at a host's `'ended'`,
   when a claim removed what another account, or nobody recorded, left stored, and
-  when the page's account changes to another (`establish` in `auth-slice.ts`), each
-  before anything of the next one is set. A page's first account is no change of it,
-  nor is the same one said again.
+  when the page's account changes to another: `establish` in `auth-slice.ts` moves it
+  before it sets the new one, and drops the former one's session from the store in the
+  same `set`. A page's first account is no change, nor is the same one said again.
   A function that awaits anything before its
   request (a cache read, an earlier page) takes `getEpoch()` on its first line and
   passes it. An absolute address (the turn's poll) is accepted only with an epoch;
@@ -35,15 +35,15 @@ This file holds the rules that constrain code *inside* the package.
   session is reused, and read back into the store, only by its owner, and only
   while the panel still has that owner. A failed ensure is retried by the
   slice's one scheduler (15 s, doubling to 60 s, ±20% jitter, never sooner
-  than a `Retry-After`). Nothing is minted while the stored data is not this
-  page's account's (`canStoreSession`, the rule `ownedStorage` drops a write by;
-  nobody's while another page claims it): the ensure then answers `null`, which is
-  no failure and keeps no error, and the same scheduler asks again, a read of the
-  store each time. A `null` because the session is over or the panel moved on
-  schedules nothing. A session a heartbeat finds
-  gone is re-ensured at once. The retries and the heartbeat stop when the panel
-  unmounts (`useSessionManagement`). Do not call `createSession()` directly: it
-  returns a session without persisting it.
+  than a `Retry-After`, which alone puts off a retry that waits already). Nothing
+  is minted while the stored data is not this page's account's (`canStoreSession`,
+  the rule `ownedStorage` drops a write by; nobody's while another page claims it):
+  the ensure then answers `null`, which is no failure and keeps no error, and the
+  same scheduler asks again, a read of the store each time. A `null` because the
+  session is over or the panel moved on schedules nothing. A session a heartbeat
+  finds gone is re-ensured at once. The retries and the heartbeat stop when the
+  panel unmounts (`useSessionManagement`). Do not call `createSession()` directly:
+  it returns a session without persisting it.
 - **The host's verdict on a 401** (`AuthOutcome`, `lib/api/transport.ts`):
   `'refreshed'` retries the request once; `'ended'` moves the epoch and throws
   `AuthenticationError`; `'unavailable'` (the host could not renew now, the

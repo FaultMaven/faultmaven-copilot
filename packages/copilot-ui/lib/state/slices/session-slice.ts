@@ -57,10 +57,14 @@ export interface SessionSlice {
   clearSession: (store?: Pick<HostStore, 'remove'>) => Promise<void>;
 }
 
+/** What the store holds of a session when there is none. */
+export const NO_SESSION = { sessionId: null, isSessionInitialized: false, sessionError: null };
+
 export const createSessionSlice: StateCreator<StoreState, [], [], SessionSlice> = (set, get) => {
   let heartbeatInterval: ReturnType<typeof setInterval> | null = null;
-  // The one pending ensure retry, and the wait the next one gets.
+  // The one pending ensure retry, when it is due, and the wait the next one gets.
   let ensureRetry: ReturnType<typeof setTimeout> | null = null;
+  let ensureRetryAt = 0;
   let ensureRetryMs = ENSURE_RETRY_MS;
   // The panel's signed-in user: the only user this slice mints for, and the
   // owner a stored session must have to be reused (faultmaven#1460).
@@ -79,9 +83,7 @@ export const createSessionSlice: StateCreator<StoreState, [], [], SessionSlice> 
   };
 
   return {
-    sessionId: null,
-    isSessionInitialized: false,
-    sessionError: null,
+    ...NO_SESSION,
 
     initializeSession: async (shouldInitialize: boolean, ownerId: string) => {
       if (!shouldInitialize) {
@@ -116,11 +118,17 @@ export const createSessionSlice: StateCreator<StoreState, [], [], SessionSlice> 
 
       // `serverWait`: what the server directed, 0 when it said nothing.
       const scheduleRetry = (serverWait: number) => {
-        if (!live() || ensureRetry) return;
+        if (!live()) return;
         const jitter = 1 + ENSURE_RETRY_JITTER * (2 * Math.random() - 1);
         // A floor, not a replacement: never sooner than the backoff or the server's wait.
-        const wait = Math.max(ensureRetryMs * jitter, serverWait);
-        ensureRetryMs = Math.min(ensureRetryMs * 2, ENSURE_RETRY_MAX_MS);
+        let wait = Math.max(ensureRetryMs * jitter, serverWait);
+        if (ensureRetry) {
+          // One that waits already is put off by a later time the server directed, and by nothing else.
+          if (!serverWait || Date.now() + serverWait <= ensureRetryAt) return;
+          clearTimeout(ensureRetry);
+          wait = serverWait;
+        } else ensureRetryMs = Math.min(ensureRetryMs * 2, ENSURE_RETRY_MAX_MS);
+        ensureRetryAt = Date.now() + wait;
         ensureRetry = setTimeout(() => {
           ensureRetry = null;
           ensure().catch(() => {});
@@ -200,11 +208,8 @@ export const createSessionSlice: StateCreator<StoreState, [], [], SessionSlice> 
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : 'Unknown error';
         log.error('Session initialization failed', error);
-        set({
-          sessionId: null,
-          isSessionInitialized: false,
-          sessionError: errorMessage
-        });
+        // Not of a session that is over: the store is the next one's by now.
+        if (live()) set({ ...NO_SESSION, sessionError: errorMessage });
       }
     },
 
@@ -276,11 +281,7 @@ export const createSessionSlice: StateCreator<StoreState, [], [], SessionSlice> 
         // The single clear. A local key list here is how three call sites came
         // to disagree about which keys a cleared session leaves behind.
         await clearPersistedSession({ includeClientId: true, store });
-        set({
-          sessionId: null,
-          isSessionInitialized: false,
-          sessionError: null
-        });
+        set(NO_SESSION);
         log.info('Session cleared');
       } catch (error) {
         log.error('Failed to clear session', error);

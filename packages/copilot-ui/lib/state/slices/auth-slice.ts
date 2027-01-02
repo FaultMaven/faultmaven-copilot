@@ -7,6 +7,7 @@ import { caseCacheManager } from '../../cache/case-cache';
 import { queryClient } from '../../api/query-client';
 import { clientSessionManager } from '../../session/client-session-manager';
 import { idMappingManager, pendingOpsManager } from '../../optimistic';
+import { NO_SESSION } from './session-slice';
 import type { StoreState } from '../store';
 import type { HostSession, HostUser } from '../../../shared/host';
 
@@ -78,11 +79,12 @@ export const createAuthSlice: StateCreator<StoreState, [], [], AuthSlice> = (set
   /** The claim the epoch last moved for: two panels can share one. */
   let fencedFor: Promise<boolean> | null = null;
 
-  /** The page is `user`'s from here on. What another account on it had in flight is over first. */
+  /** The page is `user`'s from here on. What another account on it had in flight is over first, and its session goes. */
   const establish = (user: HostUser) => {
     const prior = get().currentUser;
-    if (prior && prior.id !== user.id) bumpEpoch();
-    set({ currentUser: user });
+    const changed = !!prior && prior.id !== user.id;
+    if (changed) bumpEpoch();
+    set({ currentUser: user, ...(changed && NO_SESSION) });
   };
 
   /**
