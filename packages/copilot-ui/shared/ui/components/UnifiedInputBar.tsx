@@ -1067,7 +1067,9 @@ export function UnifiedInputBar({
           {isCapturingPage ? (
             <button
               type="button"
-              onClick={endCapture}
+              // The press that started the capture became this same button: the
+              // later clicks of a double click (`detail` 2 and up) do not end it.
+              onClick={(e) => { if (e.detail < 2) endCapture(); }}
               className="p-1.5 text-fm-accent rounded transition-colors"
               aria-label="Cancel page capture"
               title="Cancel capture"
