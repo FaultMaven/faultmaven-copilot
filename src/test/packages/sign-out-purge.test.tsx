@@ -21,9 +21,12 @@ import { idMappingManager, pendingOpsManager } from '@faultmaven/copilot-ui/lib/
 import {
   OWNED_KEYS_INDEX_KEY,
   forgetClaim,
+  writeOnlyFor,
 } from '@faultmaven/copilot-ui/lib/owned-storage';
 import { caseCacheManager } from '@faultmaven/copilot-ui/lib/cache/case-cache';
+import { STORED_STATE_KEY } from '@faultmaven/copilot-ui/lib/state/stored-state';
 import { createStubHost } from '../support/host';
+import { openCase, storedState } from '../support/stored-state';
 
 vi.mock('@faultmaven/copilot-ui/shared/ui/components/ConversationsList', () => ({
   default: () => <div data-testid="conversations-list" />,
@@ -39,12 +42,15 @@ const NS = 'fm.copilot.';
 /** A value that belongs to the departing user and to nothing else. */
 const SENTINEL = 'Disk pressure on worker-03 — user A only';
 
-/** What a signed-in session leaves behind. */
-const SEEDED = {
+const STATE = {
   conversations: { 'case-1': [{ id: 't1', question: 'q', response: 'r' }] },
   conversationTitles: { 'case-1': 'Disk pressure' },
   pinnedCases: ['case-1'],
-  faultmaven_current_case: 'case-1',
+};
+/** What a signed-in session leaves behind. */
+const SEEDED = {
+  ...storedState('stub-user', STATE),
+  ...openCase('stub-user', 'case-1'),
   sessionId: 'sess-1',
   sessionCreatedAt: 1,
   sessionResumed: false,
@@ -62,7 +68,7 @@ describe('a null auth state purges the panel', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     // Module-level, so one test's registrations would answer the next one's.
-    forgetClaim();
+    writeOnlyFor('stub-user');
     stub = createStubHost(
       Object.fromEntries(Object.entries(SEEDED).map(([k, v]) => [NS + k, v])),
     );
@@ -85,8 +91,8 @@ describe('a null auth state purges the panel', () => {
       initializingCapabilities: false,
       capabilitiesError: null,
       currentUser: stub.host.session.user,
-      conversations: SEEDED.conversations,
-      conversationTitles: SEEDED.conversationTitles,
+      conversations: STATE.conversations,
+      conversationTitles: STATE.conversationTitles,
       pinnedCases: new Set(['case-1']),
       writeDeniedCaseIds: { 'case-1': true },
       activeCaseId: 'case-1',
@@ -160,9 +166,9 @@ describe('a null auth state purges the panel', () => {
   it('a persist queued before the sign-out cannot repopulate the purge', async () => {
     const { debouncedPersist } = await import('@faultmaven/copilot-ui/lib/state/store');
     debouncedPersist({
-      conversationTitles: SEEDED.conversationTitles,
+      conversationTitles: STATE.conversationTitles,
       titleSources: {},
-      conversations: SEEDED.conversations as never,
+      conversations: STATE.conversations as never,
       pinnedCases: ['case-1'],
     });
 
@@ -182,7 +188,10 @@ describe('a null auth state purges the panel', () => {
     await signOutThroughTheHost();
     await waitFor(() => expect(useAppStore.getState().currentUser).toBeNull());
 
-    useAppStore.getState().setSignedInUser({ id: 'user-b', username: 'bob', roles: ['user'] });
+    const bob = { id: 'user-b', username: 'bob', roles: ['user'] };
+    const session = { user: bob, signedInUser: async () => bob };
+    await useAppStore.getState().recordSignedInUser(session); // as the mount of their panel does
+    useAppStore.getState().recordSignedInUser(session);
 
     const { debouncedPersist } = await import('@faultmaven/copilot-ui/lib/state/store');
     debouncedPersist({
@@ -194,7 +203,7 @@ describe('a null auth state purges the panel', () => {
     debouncedPersist.flush();
 
     await waitFor(() =>
-      expect(stub.data[NS + 'conversationTitles']).toEqual({ 'case-b': 'B only' }),
+      expect(stub.data[NS + STORED_STATE_KEY]).toMatchObject({ owner: 'user-b', conversationTitles: { 'case-b': 'B only' } }),
     );
   });
   /**
@@ -296,7 +305,7 @@ describe('a sign-out purge outlives the store installation', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    forgetClaim();
+    writeOnlyFor('stub-user');
     said = [];
     for (const level of ['warn', 'error'] as const) {
       vi.spyOn(console, level).mockImplementation((...args: unknown[]) => {
@@ -311,8 +320,8 @@ describe('a sign-out purge outlives the store installation', () => {
       initializingCapabilities: false,
       capabilitiesError: null,
       currentUser: stub.host.session.user,
-      conversations: SEEDED.conversations,
-      conversationTitles: SEEDED.conversationTitles,
+      conversations: STATE.conversations,
+      conversationTitles: STATE.conversationTitles,
       pinnedCases: new Set(['case-1']),
       activeCaseId: 'case-1',
       hasUnsavedNewChat: false,

@@ -29,6 +29,7 @@ import { applyCaseTitleChange } from '@faultmaven/copilot-ui/lib/state/case-titl
 import { titleChangeDeps } from '@faultmaven/copilot-ui/lib/state/case-title-deps';
 import { idMappingManager } from '@faultmaven/copilot-ui/lib/optimistic';
 import { createStubHost, hostWrapper } from '../support/host';
+import { claimed } from '../support/stored-state';
 
 const mockShowError = vi.fn();
 vi.mock('@faultmaven/copilot-ui/lib/errors', async (importOriginal) => ({
@@ -99,6 +100,7 @@ beforeEach(() => {
   pendingOpsManager.clear();
   stub = createStubHost();
   setHostStore(stub.store);
+  claimed(stub.data);
   refreshOn401 = 'ended';
   setApiTransport({ baseUrl: async () => BASE, accessToken: async () => 'test-token', sessionId: async () => null,
     clearSession: async () => undefined, onUnauthorized: async () => refreshOn401 });

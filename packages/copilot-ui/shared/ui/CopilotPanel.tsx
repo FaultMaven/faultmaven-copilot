@@ -519,7 +519,7 @@ function CopilotPanelContent({
     //    reset in step 4 then schedules a fresh empty-state persist.
     debouncedPersist.cancel();
     try {
-      await PersistenceManager.clearAllPersistenceData({ preservePinnedCases: true });
+      await PersistenceManager.clearAllPersistenceData();
     } catch (error) {
       log.error('Failed to clear persistence data on logout', error);
     }

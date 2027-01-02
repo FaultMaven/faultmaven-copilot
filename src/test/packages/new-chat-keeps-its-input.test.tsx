@@ -8,7 +8,7 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import CopilotPanel from '@faultmaven/copilot-ui/shared/ui/CopilotPanel';
-import { CONVERSATION_CACHE_VERSION, debouncedPersist, useAppStore } from '@faultmaven/copilot-ui/lib/state/store';
+import { debouncedPersist, useAppStore } from '@faultmaven/copilot-ui/lib/state/store';
 import { bumpEpoch, clearSessionEnding } from '@faultmaven/copilot-ui/lib/state/session-epoch';
 import { forgetClaim } from '@faultmaven/copilot-ui/lib/owned-storage';
 import { caseCacheManager } from '@faultmaven/copilot-ui/lib/cache/case-cache';
@@ -17,6 +17,7 @@ import { setApiTransport } from '@faultmaven/copilot-ui/lib/api/transport';
 import { setHostStore } from '@faultmaven/copilot-ui/lib/host-store';
 import { createStubHost } from '../support/host';
 import { installWebLocks, sharedStore } from '../support/shared-store';
+import { openCase } from '../support/stored-state';
 
 vi.mock('@faultmaven/copilot-ui/lib/utils/logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
@@ -51,8 +52,7 @@ const patiently = async () => { while (waiting.length) { await act(async () => {
 /** Opens the panel on a new chat. */
 const newChat = async () => {
   const stub = createStubHost();
-  const tab = sharedStore('chrome.storage', { hasCompletedFirstRun: true, faultmaven_data_owner_id: 'alice',
-    conversationCacheVersion: CONVERSATION_CACHE_VERSION, faultmaven_owned_keys: ['conversationCacheVersion'] });
+  const tab = sharedStore('chrome.storage', { hasCompletedFirstRun: true, faultmaven_data_owner_id: 'alice' });
   const { store } = tab;
   setHostStore(store);
   render(<CopilotPanel host={{ ...stub.host, store, session: { ...stub.host.session, user: { id: 'alice', username: 'alice', roles: ['user'] } } }} />);
@@ -269,14 +269,29 @@ describe('a new chat whose case cannot be made', () => {
     saysNothingOfIt(kind);
   });
 
-  it.each(kinds)('says that its %s is there when the case was made but could not be stored as the open one', async (kind) => {
-    const tab = await newChat();
-    inputs[kind].put();
-    answers['POST /api/v1/cases'] = [201, row('case-new', 'Case-261201-1')];
-    tab.browser.at = (op) => { if (op.items?.faultmaven_current_case === 'case-new') throw new Error('full'); };
-    await send();
-    saysItIsThere(kind);
-    expect(sent('/api/v1/cases/case-new/turns')).toEqual([]);
+  it.each(kinds)('sends its %s when the case was made but could not be stored as the open one', async (kind) => {
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown) => { rejections.push(reason); };
+    process.on('unhandledRejection', onRejection);
+    try {
+      const tab = await newChat();
+      const refused: unknown[] = [];
+      tab.browser.at = (op) => { if (op.kind === 'set' && op.keys.includes('faultmaven_current_case')) { refused.push(op.items); throw new Error('QuotaExceededError'); } };
+      inputs[kind].put();
+      answers['POST /api/v1/cases'] = [201, row('case-new', 'Case-261201-1')];
+      await send();
+      await patiently();
+      expect(refused).toContainEqual(openCase('alice', 'case-new'));
+      const turns = sent('/api/v1/cases/case-new/turns');
+      expect(turns).toHaveLength(1);
+      expect(inputs[kind].carried(turns[0].body)).toBe(true);
+      expect(useAppStore.getState().activeCaseId).toBe('case-new');
+      expect(inputs[kind].there()).toBe(false);
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(rejections).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onRejection);
+    }
   });
 
   // No path of the panel leads here now: a case id that was never made real is rolled back.

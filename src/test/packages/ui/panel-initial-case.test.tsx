@@ -19,6 +19,7 @@ import { createCase } from '@faultmaven/copilot-ui/lib/api';
 import { abandonLazyCase, claimLazyCase, createLazyCase } from '@faultmaven/copilot-ui/lib/state/lazy-case';
 import { getEpoch } from '@faultmaven/copilot-ui/lib/state/session-epoch';
 import { createStubHost } from '../../support/host';
+import { openCase } from '../../support/stored-state';
 
 vi.mock('@faultmaven/copilot-ui/lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@faultmaven/copilot-ui/lib/api')>()),
@@ -150,7 +151,7 @@ describe('CopilotPanel initialCase', () => {
    * storage reads later — a flicker, not a crash.
    */
   it("{ kind: 'new' } is not overridden by the persisted active case", async () => {
-    renderPanel({ kind: 'new' }, { faultmaven_current_case: 'a-case-from-last-time' });
+    renderPanel({ kind: 'new' }, openCase('stub-user', 'a-case-from-last-time'));
 
     await waitFor(() => expect(useAppStore.getState().hasUnsavedNewChat).toBe(true));
     // Long enough for the restore's two storage reads to have resolved.
@@ -168,7 +169,7 @@ describe('CopilotPanel initialCase', () => {
 
     renderPanel(
       { kind: 'existing', caseId: 'case-42' },
-      { faultmaven_current_case: 'a-case-from-last-time' },
+      openCase('stub-user', 'a-case-from-last-time'),
     );
 
     await waitFor(() => expect(handleCaseSelect).toHaveBeenCalledWith('case-42'));

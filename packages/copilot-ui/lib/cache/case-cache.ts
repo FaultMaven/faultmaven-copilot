@@ -1,11 +1,13 @@
 
 import { UserCase } from '../../types/case';
 import { createLogger } from '../utils/logger';
-import { ownedStorage } from '../owned-storage';
+import { ownedStorage, writingFor } from '../owned-storage';
 
 const log = createLogger('CaseCacheManager');
 
 interface CachedCaseList {
+    /** Whose page it is: for any other account it is a miss. */
+    owner: string;
     cases: UserCase[];
     /**
      * When this page was FETCHED from the server — not when the slot was last
@@ -40,10 +42,12 @@ const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
  * the user could read, with no driver, so serving it would put cases the user
  * cannot write back in the sidebar until the TTL ran out; it is discarded.
  *
+ * v3 (fm#3681): the slot names its `owner`.
+ *
  * Bump this whenever the persisted `UserCase` shape, or the query whose page
  * the slot holds, changes.
  */
-export const CASE_CACHE_VERSION = 2;
+export const CASE_CACHE_VERSION = 3;
 
 export class CaseCacheManager {
     /**
@@ -136,6 +140,12 @@ export class CaseCacheManager {
             return null;
         }
 
+        if (cache.owner !== writingFor()) {
+            log.info('Cache miss: another account\'s, discarding');
+            await this.discardSlot();
+            return null;
+        }
+
         const now = Date.now();
         if (now - cache.timestamp > CACHE_TTL_MS) {
             log.debug('Cache miss: Expired', { age: now - cache.timestamp });
@@ -160,13 +170,16 @@ export class CaseCacheManager {
             });
             return;
         }
+        const owner = writingFor();
+        if (!owner) return;
         try {
             const cache: CachedCaseList = {
+                owner,
                 cases,
                 timestamp: fetchedAt,
                 version: CASE_CACHE_VERSION
             };
-            await ownedStorage.set({ [CACHE_KEY]: cache });
+            await ownedStorage.set({ [CACHE_KEY]: cache }, owner);
             log.debug('Cache updated', { count: cases.length, fetchedAt });
         } catch (error) {
             log.error('Failed to write cache:', error);

@@ -10,15 +10,16 @@ import CopilotPanel from '@faultmaven/copilot-ui/shared/ui/CopilotPanel';
 import { useDataUpload } from '@faultmaven/copilot-ui/shared/ui/hooks/useDataUpload';
 import { useMessageSubmission } from '@faultmaven/copilot-ui/shared/ui/hooks/useMessageSubmission';
 import { ErrorHandlerProvider } from '@faultmaven/copilot-ui/lib/errors';
-import { CONVERSATION_CACHE_VERSION, debouncedPersist, useAppStore } from '@faultmaven/copilot-ui/lib/state/store';
+import { debouncedPersist, useAppStore } from '@faultmaven/copilot-ui/lib/state/store';
 import { bumpEpoch, clearSessionEnding, getEpoch } from '@faultmaven/copilot-ui/lib/state/session-epoch';
-import { forgetClaim } from '@faultmaven/copilot-ui/lib/owned-storage';
+import { forgetClaim, writeOnlyFor } from '@faultmaven/copilot-ui/lib/owned-storage';
 import { caseCacheManager } from '@faultmaven/copilot-ui/lib/cache/case-cache';
 import { clientSessionManager } from '@faultmaven/copilot-ui/lib/session/client-session-manager';
 import { setApiTransport, type ApiTransport } from '@faultmaven/copilot-ui/lib/api/transport';
 import { setHostStore } from '@faultmaven/copilot-ui/lib/host-store';
 import type { HostUser, WiredHost } from '@faultmaven/copilot-ui/shared/host';
 import { createStubHost, hostWrapper } from '../support/host';
+import { openCase } from '../support/stored-state';
 import { installWebLocks, sharedStore, type Op } from '../support/shared-store';
 
 vi.mock('@faultmaven/copilot-ui/lib/utils/logger', () => ({
@@ -79,9 +80,10 @@ beforeEach(async () => {
   removeWebLocks = installWebLocks();
   vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: false }));
   stub = createStubHost();
-  tabs = sharedStore('chrome.storage', { hasCompletedFirstRun: true, faultmaven_data_owner_id: 'alice', faultmaven_current_case: 'case-a',
-    conversationCacheVersion: CONVERSATION_CACHE_VERSION, faultmaven_owned_keys: ['conversationCacheVersion', 'faultmaven_current_case'] });
+  tabs = sharedStore('chrome.storage', { hasCompletedFirstRun: true, faultmaven_data_owner_id: 'alice', ...openCase('alice', 'case-a'),
+    faultmaven_owned_keys: ['faultmaven_current_case'] });
   setHostStore(tabs.store);
+  writeOnlyFor('alice');
   connects({});
   held = '';
   answer = async () => { throw new Error('nothing was held'); };
@@ -141,7 +143,7 @@ describe('an answer to the former account, after the next one opened its panel',
     await settle();
     await answer(204, null);
     expect(useAppStore.getState().activeCaseId).toBe('case-b');
-    expect(tabs.data().faultmaven_current_case).toBe('case-b');
+    expect(tabs.data()).toMatchObject(openCase('bob', 'case-b'));
   });
 });
 
@@ -492,7 +494,7 @@ describe('a session that ends while the storage is slow', () => {
     let turn!: ReturnType<typeof result.current.handleTurnSubmit>;
     await act(async () => { turn = result.current.handleTurnSubmit({ query: ALICES } as never); });
     await settle();
-    const release = hold((op) => op.items?.faultmaven_current_case === 'case-new');
+    const release = hold((op) => (op.items?.faultmaven_current_case as { caseId: string } | undefined)?.caseId === 'case-new');
     await answer(201, row('alice', 'case-new', 'Case-261201-1'));
     expect(useAppStore.getState().activeCaseId).toBe('case-new');
     signOut();

@@ -9,13 +9,14 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, render, screen } from '@testing-library/react';
 import React from 'react';
 import CopilotPanel, { type InitialCase } from '@faultmaven/copilot-ui/shared/ui/CopilotPanel';
-import { useAppStore, debouncedPersist, CONVERSATION_CACHE_VERSION, CONVERSATION_CACHE_VERSION_KEY } from '@faultmaven/copilot-ui/lib/state/store';
+import { useAppStore, debouncedPersist } from '@faultmaven/copilot-ui/lib/state/store';
 import { bumpEpoch, clearSessionEnding, getEpoch, isSessionEnding, markSessionEnding } from '@faultmaven/copilot-ui/lib/state/session-epoch';
 import { readBackRefusedWrite } from '@faultmaven/copilot-ui/lib/state/write-refused';
 import { forgetClaim } from '@faultmaven/copilot-ui/lib/owned-storage';
 import { setApiTransport } from '@faultmaven/copilot-ui/lib/api/transport';
 import { setHostStore } from '@faultmaven/copilot-ui/lib/host-store';
 import type { HostUser, WiredHost } from '@faultmaven/copilot-ui/shared/host';
+import { openCase, stateIn, storedState } from '../../support/stored-state';
 import { createStubHost } from '../../support/host';
 
 vi.mock('@faultmaven/copilot-ui/shared/ui/components/ConversationsList', () => ({
@@ -93,7 +94,7 @@ describe('a panel in a host that records nobody (the Dashboard\'s dock)', () => 
   });
 
   it('a sign-out still purges and fences, and the ended session writes nothing when mounted again', async () => {
-    stub.data.conversationTitles = { 'case-1': ALICES };
+    Object.assign(stub.data, storedState('stub-user', { conversationTitles: { 'case-1': ALICES } }));
     const { unmount } = await mount(stub.host);
     expect(screen.getByText(ALICES)).toBeInTheDocument();
     act(() => useAppStore.setState({ archivedCaseIds: { 'case-1': true } }));
@@ -126,16 +127,16 @@ describe('a panel in a host that records nobody (the Dashboard\'s dock)', () => 
     useAppStore.setState({ conversationTitles: { 'case-2': 'Mine' } });
     debouncedPersist.flush();
     await settle();
-    expect(stub.data.conversationTitles).toEqual({ 'case-2': 'Mine' });
+    expect(stateIn(stub.data).conversationTitles).toEqual({ 'case-2': 'Mine' });
   });
 });
 
 describe('a panel mounted for another person on the same page', () => {
   const firstUserLeft = async () => {
     Object.assign(stub.data, {
-      conversationTitles: { 'case-1': ALICES }, faultmaven_current_case: 'case-1',
-      [CONVERSATION_CACHE_VERSION_KEY]: CONVERSATION_CACHE_VERSION,
-      conversations: { 'case-1': [{ id: 'm1', question: ALICES, timestamp: '2026-09-01T08:00:00Z', turn_number: 1 }] },
+      ...openCase('stub-user', 'case-1'),
+      ...storedState('stub-user', { conversationTitles: { 'case-1': ALICES },
+        conversations: { 'case-1': [{ id: 'm1', question: ALICES, timestamp: '2026-09-01T08:00:00Z', turn_number: 1 }] } }),
     });
     const { unmount } = await mount(stub.host);
     expect(screen.getAllByText(ALICES).length).toBeGreaterThan(0);
@@ -163,7 +164,7 @@ describe('a panel mounted for another person on the same page', () => {
     useAppStore.setState({ conversationTitles: { 'case-b': 'Of Bob' } });
     debouncedPersist.flush();
     await settle();
-    expect(stub.data.conversationTitles).toEqual({ 'case-b': 'Of Bob' });
+    expect(stateIn(stub.data).conversationTitles).toEqual({ 'case-b': 'Of Bob' });
     nothingOfTheFirst();
     expect(reload).not.toHaveBeenCalled();
   });

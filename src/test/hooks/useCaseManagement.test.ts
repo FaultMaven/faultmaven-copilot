@@ -3,6 +3,7 @@ import { renderHook, act } from '@testing-library/react';
 import { useCaseManagement } from '@faultmaven/copilot-ui/shared/ui/hooks/useCaseManagement';
 import { useAppStore } from '@faultmaven/copilot-ui/lib/state/store';
 import { browser } from 'wxt/browser';
+import { claimed, openCase } from '../support/stored-state';
 
 // Mock dependencies
 import { setHostStore } from '@faultmaven/copilot-ui/lib/host-store';
@@ -47,6 +48,9 @@ describe('useCaseManagement', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    const data = {};
+    claimed(data);
+    vi.mocked(browser.storage.local.get).mockResolvedValue(data as never);
     useAppStore.setState({
       activeCaseId: null,
       activeCase: null,
@@ -74,7 +78,7 @@ describe('useCaseManagement', () => {
       });
 
       expect(result.current.currentCaseId).toBe(mockCaseId);
-      expect(browser.storage.local.set).toHaveBeenCalledWith({ faultmaven_current_case: mockCaseId });
+      expect(browser.storage.local.set).toHaveBeenCalledWith(openCase('stub-user', mockCaseId));
     });
 
     it('should remove from storage if caseId is null', async () => {
