@@ -56,7 +56,7 @@ import { applyTurnCaseState, applyUnrepliedTurn } from '../../../lib/state/turn-
 import { reloadDrivenCaseList } from '../../../lib/state/case-list-reload';
 import { abandonLazyCase, claimLazyCase, createLazyCase, landLazyCase } from '../../../lib/state/lazy-case';
 import { notSentError } from '../../../lib/state/unsent-attachments';
-import type { QuerySubmitResult } from '../components/UnifiedInputBar';
+import type { InputKept, QuerySubmitResult } from '../components/UnifiedInputBar';
 import { notifyCaseChanged } from './case-changed';
 
 const log = createLogger('useMessageSubmission');
@@ -425,12 +425,14 @@ export function useMessageSubmission(onCaseChanged?: (caseId: string) => void) {
   /**
    * `source` says who wrote `query` (`QuerySource`): the composer passes
    * `typed`, a suggestion or status change `chosen`. Every panel caller names
-   * it; the default serves direct callers of the hook.
+   * it; the default serves direct callers of the hook. Only the composer passes
+   * `inputKept`: what anything else sends is in no message box.
    */
   const handleQuerySubmit = async (
     query: string,
     intent?: TurnIntent,
-    source: QuerySource = 'typed'
+    source: QuerySource = 'typed',
+    inputKept?: InputKept
   ): Promise<QuerySubmitResult> => {
     if (!query.trim()) return { sent: true };
 
@@ -486,6 +488,7 @@ export function useMessageSubmission(onCaseChanged?: (caseId: string) => void) {
           { attachments: [], hasQuery: true },
           'The case could not be created.',
           error,
+          { inputKept: inputKept?.() },
         ));
         setSubmitting(false);
         return { sent: false };

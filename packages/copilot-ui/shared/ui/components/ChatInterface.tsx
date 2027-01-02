@@ -2,6 +2,7 @@ import React, { useCallback, useRef, useState } from 'react';
 import { ChatWindow } from './ChatWindow';
 import {
   UnifiedInputBar,
+  InputKept,
   TurnPayload,
   TurnSubmitResult,
   QuerySubmitResult,
@@ -26,7 +27,7 @@ interface ChatInterfaceProps {
   submitting: boolean;
   sessionId: string | null;
   /** `source` is required: the transcript sends `chosen`, the composer `typed` (faultmaven#2717). */
-  onQuerySubmit: (query: string, intent: TurnIntent | undefined, source: QuerySource) => Promise<QuerySubmitResult>;
+  onQuerySubmit: (query: string, intent: TurnIntent | undefined, source: QuerySource, inputKept?: InputKept) => Promise<QuerySubmitResult>;
   onTurnSubmit: (payload: TurnPayload) => Promise<TurnSubmitResult>;
   failedOperations: PendingOperation[];
   onRetryFailedOperation: (opId: string) => void;

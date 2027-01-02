@@ -780,7 +780,7 @@ describe('useDataUpload — a submission that never reached a case says what was
 
   it('a 500 on case creation names the file, says it was not sent, and reports sent: false', async () => {
     (api.createCase as any).mockRejectedValue(Object.assign(new Error('Server error'), { status: 500 }));
-    const outcome = await submit({ files: [file('app.log')], query: 'Analyze this file.', queryIsGenerated: true });
+    const outcome = await submit({ files: [file('app.log')], query: 'Analyze this file.', queryIsGenerated: true, inputKept: () => true });
 
     expect(outcome).toMatchObject({ success: false, sent: false });
     expect(mockShowError).toHaveBeenCalledTimes(1);
@@ -899,7 +899,7 @@ describe('useDataUpload — a submission that never reached a case says what was
 
   it.each(pastTheGate)('%s: a session being refreshed says not sent, with no sign-in advice', async (_at, inject) => {
     inject(new SessionExpiredError());
-    const outcome = await submit({ files: [file('app.log')], query: 'why?' });
+    const outcome = await submit({ files: [file('app.log')], query: 'why?', inputKept: () => true });
 
     expect(outcome).toMatchObject({ success: false, sent: false });
     expect(shown().userMessage).toBe(

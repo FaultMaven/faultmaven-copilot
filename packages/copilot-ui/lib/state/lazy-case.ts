@@ -188,8 +188,9 @@ export async function landLazyCase(optimisticId: string, newCase: UserCase, epoc
 export async function abandonLazyCase(optimisticId: string, error: unknown, epoch: number): Promise<void> {
   const store = useAppStore.getState();
   if (store.activeCaseId === optimisticId) {
-    await store.setActiveCaseId(null);
+    // First: while neither field says a chat is open, the composer is unmounted and its input lost.
     store.setHasUnsavedNewChat(true);
+    await store.setActiveCaseId(null);
   }
   if (error instanceof RequestInProgressError) void reloadDrivenCaseList(epoch);
 }

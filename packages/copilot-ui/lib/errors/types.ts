@@ -1065,7 +1065,7 @@ export class UnknownError extends UserFacingError {
 
 /**
  * A submission that never reached a case (case creation failed, no session).
- * The composer still holds the user's input; this says what was not sent.
+ * This says what was not sent, and whether the composer still holds it.
  * Persistent, because the user must be aware and send it again.
  */
 export class TurnNotSentError extends UserFacingError {

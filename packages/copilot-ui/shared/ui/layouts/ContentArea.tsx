@@ -19,7 +19,7 @@ import { sameRenderedCase } from '../../../lib/cases/rendered-fields';
 const log = createLogger('ContentArea');
 import type { UserCase, TurnIntent, QuerySource } from '../../../lib/api';
 import type { OptimisticConversationItem } from '../../../lib/optimistic';
-import type { TurnPayload, TurnSubmitResult, QuerySubmitResult } from '../components/UnifiedInputBar';
+import type { InputKept, TurnPayload, TurnSubmitResult, QuerySubmitResult } from '../components/UnifiedInputBar';
 
 export interface ContentAreaProps {
   // Active view (chat-only, no KB tabs)
@@ -44,7 +44,7 @@ export interface ContentAreaProps {
   readOnlyNotice?: string;
   onOpenRecord?: () => void;
   /** `source` is required: the transcript sends `chosen`, the composer `typed` (faultmaven#2717). */
-  onQuerySubmit: (query: string, intent: TurnIntent | undefined, source: QuerySource) => Promise<QuerySubmitResult>;
+  onQuerySubmit: (query: string, intent: TurnIntent | undefined, source: QuerySource, inputKept?: InputKept) => Promise<QuerySubmitResult>;
   onTurnSubmit: (payload: TurnPayload) => Promise<TurnSubmitResult>;
   onDocumentView?: (documentId: string) => void;
   onNewChat: () => void;

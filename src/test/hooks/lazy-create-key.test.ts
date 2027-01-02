@@ -46,12 +46,12 @@ let stub: ReturnType<typeof createStubHost>;
 const mounts = {
   message: (query = 'the API is returning 502s') => {
     const { result } = renderHook(() => useMessageSubmission(), { wrapper: hostWrapper(stub.host) });
-    return () => result.current.handleQuerySubmit(query) as Promise<unknown>;
+    return () => result.current.handleQuerySubmit(query, undefined, 'typed', () => true) as Promise<unknown>;
   },
   upload: (query = 'read this log') => {
     const { result } = renderHook(() => useDataUpload(), { wrapper: hostWrapper(stub.host) });
     const files = [new File(['ERROR x'], 'app.log', { type: 'text/plain' })];
-    return () => result.current.handleTurnSubmit({ query, files, inputType: 'file' }) as Promise<unknown>;
+    return () => result.current.handleTurnSubmit({ query, files, inputType: 'file', inputKept: () => true }) as Promise<unknown>;
   },
 };
 /** Sends, and runs out every automatic retry. */
