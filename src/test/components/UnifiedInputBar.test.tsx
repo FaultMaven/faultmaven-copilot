@@ -10,6 +10,7 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { idMappingManager } from '@faultmaven/copilot-ui/lib/optimistic';
 import { INPUT_LIMITS } from '@faultmaven/copilot-ui/shared/ui/layouts/constants';
 import { createStubHost, hostWrapper } from '../support/host';
 
@@ -593,6 +594,131 @@ describe('UnifiedInputBar — what stays staged when a submission fails (#312)',
       await Promise.resolve();
       expect(box).toHaveValue('something else');
     });
+  });
+});
+
+describe('UnifiedInputBar — a page is attached only by the capture that is awaited (faultmaven#3724)', () => {
+  const mount = (handlers: { query?: any; turn?: any } = {}) => {
+    const stub = createStubHost();
+    const captures: Array<{ returns: (host: string) => Promise<void>; fails: () => Promise<void> }> = [];
+    stub.capture!.mockImplementation(() => new Promise((resolve, reject) => {
+      captures.push({
+        returns: (host) => act(async () => resolve({ content: 'page text', url: `https://${host}.example/` })),
+        fails: () => act(async () => reject(new Error('The tab was closed.'))),
+      });
+    }));
+    const bar = (caseId: string | null) =>
+      <UnifiedInputBar caseId={caseId} onQuerySubmit={handlers.query ?? vi.fn()} onTurnSubmit={handlers.turn ?? vi.fn()} />;
+    const { rerender } = render(bar('case-a'), { wrapper: hostWrapper(stub.host) });
+    return { captures, open: (caseId: string | null) => rerender(bar(caseId)) };
+  };
+  const capture = () => fireEvent.click(screen.getByRole('button', { name: /analyze current page/i }));
+  const cancel = () => fireEvent.click(screen.getByRole('button', { name: /cancel page capture/i }));
+  const addFile = () => fireEvent.change(screen.getByLabelText('File input'), { target: { files: [new File(['boom'], 'app.log', { type: 'text/plain' })] } });
+  const pages = () => screen.queryAllByText(/Captured:/).map((chip) => chip.textContent);
+  const capturing = () => screen.queryByRole('button', { name: /cancel page capture/i }) !== null;
+
+  it('a cancelled capture that finishes adds no page and leaves a file added since', async () => {
+    const { captures } = mount();
+    capture();
+    cancel();
+    addFile();
+    await captures[0].returns('one');
+    expect(pages()).toEqual([]);
+    expect(screen.getByText('app.log')).toBeInTheDocument();
+  });
+
+  it('a cancelled capture that fails shows no error', async () => {
+    const { captures } = mount();
+    capture();
+    cancel();
+    await captures[0].fails();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('a cancelled capture that finishes while a file is being sent leaves the file in the box', async () => {
+    let answer!: (result: unknown) => void;
+    const turn = vi.fn().mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    const { captures } = mount({ turn });
+    capture();
+    cancel();
+    addFile();
+    send();
+    await captures[0].returns('one');
+    expect(turn.mock.calls[0][0].inputKept()).toBe(true);
+    await act(async () => answer({ success: false, message: '', sent: false }));
+    expect(screen.getByText('app.log')).toBeInTheDocument();
+    expect(pages()).toEqual([]);
+  });
+
+  it.each(['returns', 'fails'] as const)('a cancelled capture that %s does not end the next one', async (ends) => {
+    const { captures } = mount();
+    capture();
+    cancel();
+    capture();
+    await captures[0][ends]('one');
+    expect(capturing()).toBe(true);
+    expect(pages()).toEqual([]);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    await captures[1].returns('two');
+    expect(capturing()).toBe(false);
+    expect(pages()).toEqual(['📸 Captured: https://two.example/']);
+  });
+
+  it.each([
+    ['cancelled', () => { capture(); cancel(); capture(); }],
+    ['overtaken by a second press before the button changed', () => act(() => { capture(); capture(); })],
+  ])('a capture %s that finishes last does not replace the next one’s page', async (_how, twice) => {
+    const { captures } = mount();
+    twice();
+    await captures[1].returns('two');
+    await captures[0].returns('one');
+    expect(pages()).toEqual(['📸 Captured: https://two.example/']);
+  });
+
+  it.each([['another case', 'case-b'], ['a new chat', null]])('opening %s ends a capture that runs', async (_what, next) => {
+    const { captures, open } = mount();
+    capture();
+    open(next);
+    expect(capturing()).toBe(false);
+    expect(box()).toBeEnabled();
+    await captures[0].returns('one');
+    expect(pages()).toEqual([]);
+  });
+
+  it('a capture goes on when its new case gets its real id, and its page replaces a file and a paste', async () => {
+    const { captures, open } = mount();
+    open('opt_case_3724');
+    addFile();
+    paste(lines(INPUT_LIMITS.PASTE_TO_TEXTPAD_LINE_THRESHOLD));
+    capture();
+    idMappingManager.addMapping('opt_case_3724', 'case-real');
+    open('case-real');
+    idMappingManager.clear();
+    expect(capturing()).toBe(true);
+    await captures[0].returns('one');
+    expect(pages()).toEqual(['📸 Captured: https://one.example/']);
+    expect(screen.queryByText('app.log')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Pasted context/)).not.toBeInTheDocument();
+  });
+
+  it('a capture that fails shows its error and frees the box', async () => {
+    const { captures } = mount();
+    capture();
+    await captures[0].fails();
+    expect(screen.getByRole('alert')).toHaveTextContent('The tab was closed.');
+    expect(box()).toBeEnabled();
+  });
+
+  it('a cancel is no reset: a question that was not sent still comes back', async () => {
+    let answer!: (result: unknown) => void;
+    mount({ query: vi.fn().mockReturnValue(new Promise((resolve) => { answer = resolve; })) });
+    fireEvent.change(box(), { target: { value: 'why?' } });
+    send();
+    capture();
+    cancel();
+    await act(async () => answer({ sent: false }));
+    expect(box()).toHaveValue('why?');
   });
 });
 

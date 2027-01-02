@@ -297,6 +297,15 @@ export function UnifiedInputBar({
   const ownClaimsRef = useRef<Set<string>>(new Set());
   /** Moves on every reset, so an outcome that lands after one restores nothing. */
   const resetGenerationRef = useRef(0);
+  /**
+   * The page capture that is awaited: what any other returns changes nothing.
+   * Not `resetGenerationRef`: a cancel must not look like a reset to a send.
+   */
+  const captureRef = useRef(0);
+  const endCapture = () => {
+    captureRef.current += 1;
+    setIsCapturingPage(false);
+  };
   // While the textpad is open, what it shows IS the paste: Send carries it as
   // Done would, and an emptied textpad means no pasted data.
   const pastedData = showPasteScratchpad ? stripBlankEdgeLines(pasteDraft) : stagedPastedContent;
@@ -379,10 +388,11 @@ export function UnifiedInputBar({
     if (isSameComposerCase(prev, caseId, ownClaimsRef.current)) return;
     resetGenerationRef.current += 1;
     ownClaimsRef.current = new Set();
+    endCapture();
     clearAllStagedState();
     setValidationError(null);
     log.debug('Composer reset for another case', { hadCase: prev !== null, hasCase: caseId !== null });
-    // clearAllStagedState only calls state setters, which are stable.
+    // Both functions only move a ref and call state setters, which are stable.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [caseId]);
 
@@ -617,6 +627,8 @@ export function UnifiedInputBar({
       return;
     }
 
+    const capture = ++captureRef.current;
+    const awaited = () => capture === captureRef.current;
     setIsCapturingPage(true);
     setValidationError(null);
 
@@ -627,6 +639,7 @@ export function UnifiedInputBar({
       // permission prompt is open, and a second query would attribute the
       // captured content to the wrong page.
       const { content: pageHtmlContent, url: pageUrl } = await pageCapture.capture();
+      if (!awaited()) return;
 
       if (!pageHtmlContent || pageHtmlContent.trim().length === 0) {
         throw new Error('No page content captured');
@@ -645,13 +658,14 @@ export function UnifiedInputBar({
       setCapturedPageUrl(pageUrl);
       log.debug('Page captured', { url: pageUrl, bytes: pageHtmlContent.length });
     } catch (error: any) {
+      if (!awaited()) return;
       log.error('Page capture failed', error);
       setValidationError({
         message: error.message || 'Failed to capture page content',
         type: 'error',
       });
     } finally {
-      setIsCapturingPage(false);
+      if (awaited()) setIsCapturingPage(false);
     }
   };
 
@@ -1053,7 +1067,7 @@ export function UnifiedInputBar({
           {isCapturingPage ? (
             <button
               type="button"
-              onClick={() => setIsCapturingPage(false)}
+              onClick={endCapture}
               className="p-1.5 text-fm-accent rounded transition-colors"
               aria-label="Cancel page capture"
               title="Cancel capture"
