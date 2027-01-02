@@ -263,10 +263,10 @@ describe('a new chat whose case cannot be made', () => {
     expect(sent('/api/v1/cases')).toEqual([]);
   });
 
-  it('does not say so of a file removed meanwhile', async () => {
+  it.each([['file', 'Remove file'], ['paste', 'Remove pasted data']] as const)('does not say so of a %s removed meanwhile', async (kind, remove) => {
     await newChat();
-    await sendsAnd('file', () => press('Remove file'));
-    saysNothingOfIt('file');
+    await sendsAnd(kind, () => press(remove));
+    saysNothingOfIt(kind);
   });
 
   it.each(kinds)('says that its %s is there when the case was made but could not be stored as the open one', async (kind) => {
