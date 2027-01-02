@@ -420,7 +420,10 @@ conversation behind its first row; else its missing head is put back.
 reply: positions ascending, own answered turns not read back, what is on its way. An
 own row whose turn was read, but which no copy could be told to be, stands in
 front of the server's answer to that turn, so the last answer (whose buttons
-work) stays the server's. Any other row the server never took stays behind the committed row before it.
+work) stays the server's; with no such answer, in front of the
+next turn. Any other row the server never took stays behind the committed row
+before it, and with none before it in front of the whole conversation (a question
+that failed before the messages landed, with nothing stored).
 
 **Message-id reconciliation** (`lib/state/reconcile-message-ids.ts`, #213): an
 incoming backend row matching a local committed row still carrying an `opt_` id
@@ -472,8 +475,9 @@ The active-case pointer is set when a turn is SENT, never when it lands.
 **Cache schema.** `CONVERSATION_CACHE_VERSION` (`lib/state/store.ts`) stamps the
 persisted `conversations` map and `useDataRecovery` discards a mismatch
 (no message is lost: committed ones live on the backend; titles, pins and
-id-mappings are untouched. The last answer's suggestions and the chips of the
-user's own files are lost for good: `/messages` carries neither). **Bump it whenever a change alters which backend rows reach the
+id-mappings are untouched. The suggestions of the user's own answers (each of
+them is drawn, and the last one's are clickable) and the chips of the user's own
+files are lost for good: `/messages` carries neither). **Bump it whenever a change alters which backend rows reach the
 store, or which fields a row read from the backend carries** — the delta fetch
 reads from the last row held, so it goes back neither for a row that an older
 build dropped nor for a new field (v4 `investigation_turn`, v5 `sources`).
@@ -485,8 +489,9 @@ reconciliation skips in-flight rows, so a delta fetch during a keyed turn's wait
 loading pair. `applyTurnResponse` drops that copy and gives the pair its
 identity, matching on the RESPONSE's `turn_number` (never the prediction) and
 slot. Two guards: a row present when the turn was first sent
-(`TurnRowIds.presentAtSend`) is never the copy, and both slots must have exactly
-one candidate (a turn commits atomically, #1882), or nothing changes.
+(`TurnRowIds.presentAtSend`) is never the copy, and both slots must have one
+candidate, or one with the very text (a turn commits atomically, #1882), or
+nothing changes.
 `POST /cases` with an `initial_message` stamps that row turn 1 while
 `current_turn` stays 0, so the first turn also commits as turn 1.
 

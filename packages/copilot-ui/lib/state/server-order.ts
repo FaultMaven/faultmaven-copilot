@@ -12,6 +12,8 @@ import { isCommittedMessage } from '../utils/memory-manager';
  *  3. what is on its way: the optimistic rows at the end.
  *
  * Any other row the server never took (a failed question and its answer) stays behind the committed row before it.
+ * With none before it, it stays in front of the whole conversation: a first question that failed before the messages
+ * landed looks like the failed first question of a new case.
  */
 export function inServerOrder(
   rows: readonly OptimisticConversationItem[],

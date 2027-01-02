@@ -22,6 +22,8 @@ interface ServerRow { message_id: string; role: Role; content: string; turn_numb
 class Server {
   rows: ServerRow[] = [];
   turn = 0;
+  /** Rows it cannot read: counted, and left out of its answers. */
+  unreadable = new Set<string>();
   private clock = 0;
   private minted = 0;
   now = () => ++this.clock;
@@ -38,7 +40,7 @@ class Server {
     this.add('assistant', this.turn);
     return this.turn;
   }
-  ids = () => this.rows.filter((row) => row.content.trim() !== '').map((row) => row.message_id);
+  ids = () => this.rows.filter((row) => row.content.trim() !== '' && !this.unreadable.has(row.message_id)).map((row) => row.message_id);
 }
 
 interface Request { offset: number; early: ServerRow[]; answer: (rows: ServerRow[]) => void }
@@ -56,7 +58,7 @@ class Page {
   constructor(readonly server: Server, private readonly cap = 500) {
     vi.mocked(api.getCaseConversation).mockImplementation(((_id: string, { offset = 0 } = {}) => new Promise((resolve) => {
       this.asked.push(offset);
-      this.requests.push({ offset, early: [...server.rows], answer: (rows) => resolve({ messages: rows.slice(offset) }) });
+      this.requests.push({ offset, early: [...server.rows], answer: (rows) => resolve({ messages: rows.slice(offset).filter((row) => !server.unreadable.has(row.message_id)) }) });
     })) as never);
   }
   rows = (): OptimisticConversationItem[] => useAppStore.getState().conversations[CASE] ?? [];
@@ -364,8 +366,23 @@ describe('by name', () => {
     expect(p.held()).toEqual(['m1', 'm2', 'opt_msg_q1', 'm3', 'm4', 'm5']);
   });
 
-  it('a copy of 500 stored before rows had a position does not grow back; a shorter one that lost its start has it again', async () => {
-    const p = await page(600, 604, 500);
+  it('an own answer that the server cannot read stands in front of the next turn, and not at the end', async () => {
+    const p = await page(4, 4);
+    p.send();
+    p.answer();
+    p.server.unreadable.add('m6');
+    p.server.exchange();
+    for (let openings = 0; openings < 3; openings++) {
+      await p.openAgain();
+      expect(p.held()).toEqual(['m1', 'm2', 'm3', 'm4', 'm5', 'opt_msg_a1', 'm7', 'm8']);
+    }
+  });
+
+  it.each([
+    ['four messages have come since', 604],
+    ['nothing has come since', 600],
+  ])('a copy of 500 stored before rows had a position does not grow back; a shorter one that lost its start has it again: %s', async (_what, now) => {
+    const p = await page(600, now, 500);
     p.hydrateOld();
     for (let openings = 0; openings < 2; openings++) {
       p.ask();
@@ -376,7 +393,7 @@ describe('by name', () => {
     p.ask();
     await p.land();
     expect(p.held()).toEqual(p.server.ids());
-    expect(p.asked).toEqual([0, 603, 0]);
+    expect(p.asked).toEqual([0, now - 1, 0]);
   });
 
   it('a cut copy keeps its start when the server has a row in front of it by now', async () => {

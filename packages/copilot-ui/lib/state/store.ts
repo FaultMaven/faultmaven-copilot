@@ -60,8 +60,8 @@ export type StoreState = AppSlice & AuthSlice & SessionSlice & CasesSlice & Pend
  * list — notices included, in backend order, with backend message_ids. No message
  * is lost: committed ones all live on the backend (transient ones are never
  * persisted), and titles, pins and id-mappings are untouched. What `/messages`
- * does not carry is: the last answer's suggestions, and the chips of the user's
- * own files. So bump it only for what reading the conversation again cannot repair. Re-merging into a
+ * does not carry is: the suggestions of the user's own answers, each of them, and
+ * the chips of the user's own files. So bump it only for what reading the conversation again cannot repair. Re-merging into a
  * cache written by an older build was the alternative and is worse: a recovered
  * mid-list row would append at the END, out of order.
  *
