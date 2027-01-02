@@ -10,7 +10,12 @@ This file holds the rules that constrain code *inside* the package.
   **A request takes its session before its first await and is never sent under
   another.** Call them with a path (`/api/v1/…`): they take the session epoch, then
   read the API address themselves, and throw `SessionSwitchedError` instead of
-  sending once the epoch has moved. A function that awaits anything before its
+  sending once the epoch has moved. It moves at a sign-out, at a host's `'ended'`,
+  when a claim removed what another account, or nobody recorded, left stored, and
+  when the page's account changes to another (`establish` in `auth-slice.ts`), each
+  before anything of the next one is set. A page's first account is no change of it,
+  nor is the same one said again.
+  A function that awaits anything before its
   request (a cache read, an earlier page) takes `getEpoch()` on its first line and
   passes it. An absolute address (the turn's poll) is accepted only with an epoch;
   the types refuse it otherwise. The heartbeat and the mint have a fetch of their
@@ -31,9 +36,11 @@ This file holds the rules that constrain code *inside* the package.
   while the panel still has that owner. A failed ensure is retried by the
   slice's one scheduler (15 s, doubling to 60 s, ±20% jitter, never sooner
   than a `Retry-After`). Nothing is minted while the stored data is not this
-  page's account's (`canStoreSession`, the rule `ownedStorage` drops a write by):
-  the ensure then answers `null`, which is no failure and starts no retry, and the
-  next heartbeat tick, a mount or an upload asks again. A session a heartbeat finds
+  page's account's (`canStoreSession`, the rule `ownedStorage` drops a write by;
+  nobody's while another page claims it): the ensure then answers `null`, which is
+  no failure and keeps no error, and the same scheduler asks again, a read of the
+  store each time. A `null` because the session is over or the panel moved on
+  schedules nothing. A session a heartbeat finds
   gone is re-ensured at once. The retries and the heartbeat stop when the panel
   unmounts (`useSessionManagement`). Do not call `createSession()` directly: it
   returns a session without persisting it.

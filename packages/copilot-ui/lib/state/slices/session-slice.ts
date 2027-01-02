@@ -28,11 +28,11 @@ const HEARTBEAT_INTERVAL_MS = Number(
   import.meta.env.VITE_HEARTBEAT_INTERVAL_MS ?? 10 * 60 * 1000
 );
 
-// After a failed ensure (init, tick or retry) the next waits 15 s, doubling per
-// failure up to 60 s and reset on success, each wait jittered by ±20% so panels
-// that failed together do not retry together (faultmaven#1460). 60 s, not the
-// heartbeat interval: a credential back after a long outage is used within a
-// minute.
+// After an ensure (init, tick or retry) that failed or got no session the next
+// waits 15 s, doubling each time up to 60 s and reset on success, each wait
+// jittered by ±20% so panels that failed together do not retry together
+// (faultmaven#1460). 60 s, not the heartbeat interval: a credential back after a
+// long outage, or stored data that is the account's again, is used within a minute.
 const ENSURE_RETRY_MS = 15_000;
 const ENSURE_RETRY_MAX_MS = 60_000;
 const ENSURE_RETRY_JITTER = 0.2;
@@ -46,8 +46,9 @@ export interface SessionSlice {
   initializeSession: (shouldInitialize: boolean, ownerId: string) => Promise<void>;
   /**
    * The owner's session id, or `null` when there is none to be had: the session
-   * ended or the panel moved to another user meanwhile, or the stored data is another
-   * account's. Not a failure, so no retry: the next heartbeat tick asks again.
+   * ended or the panel moved to another user meanwhile, or the stored data is not this
+   * account's (another page may be claiming it). No failure; while the panel's session
+   * goes on, `initializeSession`'s scheduler asks again as after one.
    */
   refreshSession: () => Promise<string | null>;
   /** Stop the heartbeat and the ensure retries (the panel unmounted). */
@@ -113,38 +114,44 @@ export const createSessionSlice: StateCreator<StoreState, [], [], SessionSlice> 
       // re-init) and not outlived by the session they started under.
       const live = () => heartbeatInterval === interval && getEpoch() === startedEpoch;
 
+      // `serverWait`: what the server directed, 0 when it said nothing.
+      const scheduleRetry = (serverWait: number) => {
+        if (!live() || ensureRetry) return;
+        const jitter = 1 + ENSURE_RETRY_JITTER * (2 * Math.random() - 1);
+        // A floor, not a replacement: never sooner than the backoff or the server's wait.
+        const wait = Math.max(ensureRetryMs * jitter, serverWait);
+        ensureRetryMs = Math.min(ensureRetryMs * 2, ENSURE_RETRY_MAX_MS);
+        ensureRetry = setTimeout(() => {
+          ensureRetry = null;
+          ensure().catch(() => {});
+        }, wait);
+      };
+
       // The one ensure scheduler (faultmaven#1460): a failed ensure is retried
       // on the backoff above, never sooner than a wait the server directed (a
       // rate-limited mint's Retry-After). Before it, a mint refused at init got
       // one retry and then waited for the next tick, 10 minutes by default. A
       // retry with no usable token can still cost one renewal call in a host
       // that renews near expiry (the Dashboard); the mint itself is not sent
-      // without a bearer.
+      // without a bearer. An ensure that answers `null` under a session that goes on
+      // found the stored data not this account's: it is asked again alike, a read of the
+      // store and no mint, so that the page has its session soon after the data is its own.
       const ensure = async (): Promise<string | null> => {
         if (!live()) return null;
         try {
           const sessionId = await get().refreshSession();
-          if (sessionId !== null && live()) stopRetry();
+          if (sessionId === null) scheduleRetry(0);
+          else if (live()) stopRetry();
           return sessionId;
         } catch (error) {
-          if (live() && !ensureRetry) {
-            const classified = ErrorClassifier.classify(error);
-            // Capped at the longest wait this client sits through on its own
-            // (`MAX_AUTO_RETRY_WAIT_MS`): an hourly bucket's longer wait is
-            // retried into every 2 minutes, and a wait past 2^31-1 ms would
-            // overflow the timer, which then fires at once.
-            const serverWait = hasServerDirectedWait(classified)
-              ? Math.min(classified.retryAfterMs, MAX_AUTO_RETRY_WAIT_MS)
-              : 0;
-            const jitter = 1 + ENSURE_RETRY_JITTER * (2 * Math.random() - 1);
-            // A floor, not a replacement: never sooner than the backoff or the server's wait.
-            const wait = Math.max(ensureRetryMs * jitter, serverWait);
-            ensureRetryMs = Math.min(ensureRetryMs * 2, ENSURE_RETRY_MAX_MS);
-            ensureRetry = setTimeout(() => {
-              ensureRetry = null;
-              ensure().catch(() => {});
-            }, wait);
-          }
+          const classified = ErrorClassifier.classify(error);
+          // Capped at the longest wait this client sits through on its own
+          // (`MAX_AUTO_RETRY_WAIT_MS`): an hourly bucket's longer wait is
+          // retried into every 2 minutes, and a wait past 2^31-1 ms would
+          // overflow the timer, which then fires at once.
+          scheduleRetry(hasServerDirectedWait(classified)
+            ? Math.min(classified.retryAfterMs, MAX_AUTO_RETRY_WAIT_MS)
+            : 0);
           throw error;
         }
       };

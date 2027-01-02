@@ -7,7 +7,9 @@
  * (`auth-verdict.ts handleAuthError`; never on `'refreshed'` or `'unavailable'`,
  * where the session continues) — and,
  * cross-context, whenever the sidepanel observes an `{ isAuthenticated: false }`
- * broadcast/storage change (see `auth-slice`).
+ * broadcast/storage change (see `auth-slice`). Also when a claim removed what was left
+ * stored, and when the page's account changes to another with no sign-out between, before
+ * the new one is set. A page's first account, or the same one said again, is no change.
  *
  * ## Why this exists
  *
