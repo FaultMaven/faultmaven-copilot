@@ -417,6 +417,21 @@ describe('the package itself', () => {
     othersAreWhole();
   });
 
+  it('a delete in the sidebar of a case open under its optimistic id, its messages on their way: stored under neither id', async () => {
+    let answer = () => {};
+    held['/api/v1/cases/case-gone/messages'] = new Promise((resolve) => { answer = resolve; });
+    stage({ ...storedState('bob', BOTH), ...openCase('bob', 'opt_gone1'), ...list(GONE, KEPT) });
+    await mount();
+    expect(useAppStore.getState().activeCaseId).toBe('opt_gone1');
+    await choose('Delete');
+    await act(async () => { answer(); });
+    await settle();
+    expect(JSON.stringify(useAppStore.getState().conversations)).toMatch(OF_IT); // They landed, in this page's memory.
+    await save();
+    expect(stored()).not.toMatch(OF_IT);
+    othersAreWhole();
+  });
+
   it('the last case deleted while it is open: it is not opened again after a reload', async () => {
     server.delete('case-kept');
     stage({ ...storedState('bob', BOTH), ...openCase('bob', 'case-gone') });
@@ -433,13 +448,14 @@ describe('the package itself', () => {
     othersAreWhole();
   });
 
-  it('a 404 that the API did not label: the case is closed, and all of it is still stored and in the page', async () => {
+  it('a 404 that the API did not label: the case is closed and not opened next; its conversation, title, pin and id mappings stay', async () => {
     label = {};
     await findsItGone();
     expect(screen.queryByText('question of it')).toBeNull();
     act(() => useAppStore.getState().togglePinnedCase('case-own'));
     await save();
-    expect(stateIn(tabs.data())).toMatchObject({ ...BOTH, pinnedCases: [...BOTH.pinnedCases, 'case-own'], idMappings: expect.anything() });
+    expect(stateIn(tabs.data())).toMatchObject({ ...BOTH, pinnedCases: [...BOTH.pinnedCases, 'case-own'] });
+    expect(tabs.data()).not.toHaveProperty(CURRENT_CASE_KEY);
   });
 
   it('found gone and then listed again: it can be pinned without being opened, for good', async () => {

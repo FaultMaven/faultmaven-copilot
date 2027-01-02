@@ -557,14 +557,18 @@ The keys older builds used are never read, and are removed after the hydrate. Tw
 **A case that is deleted, or found gone, is forgotten** (`forgetStoredCase`,
 `lib/state/forget-case.ts`; exported for a host that deletes one itself): it alone leaves
 the stored state, the last-open pointer and the cached list, under every id it had, and the
-page's memory. Nothing else is written: the stored state is changed under the lock, for that
+page's memory. Nothing else is written by it: the stored state is changed under the lock, for that
 case alone, and its leaving the memory starts no save (`changeUnsaved`, `store.ts`), which would put this
 page's whole memory over what another page stored. A save that waited its second already still
 comes, without the case. Only a DELETION is remembered (`deletedCases`, for the page's life and for any account):
 each later save leaves it out, so an answer that lands later stores nothing. A case found gone
 can come back and is then stored like any other; messages asked for before it was found gone can
-land after it and are stored too. Found gone here means a 404 labelled `CASE_NOT_FOUND`: an
-unlabelled one, which a proxy sends too, closes the case and keeps all that is stored. A new
+land after it and are stored too. One found gone while the page's first read of the storage is
+under way comes back with that read, and the next save stores it, until it is found gone again.
+Found gone here means a 404 labelled `CASE_NOT_FOUND`: on an unlabelled one, which a proxy sends
+too, the conversation, title, pin and id mappings stay. On either 404, and after the package's own
+delete, the whole cached list is dropped and read again; if the case was the open one, a 404
+removes the last-open pointer whichever case it names, and a delete moves it to the next case opened. A new
 stored value that says something of a case is added there. Another open page that still holds
 the case can save it again until it finds it gone.
 
