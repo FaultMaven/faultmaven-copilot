@@ -1,6 +1,6 @@
 import { AuthenticationError, CredentialUnavailableError } from '../errors/types';
 import { getApiTransport } from './transport';
-import { bumpEpoch } from '../state/session-epoch';
+import { bumpEpoch, getEpoch } from '../state/session-epoch';
 import { createLogger } from '../utils/logger';
 
 const log = createLogger('APIClient');
@@ -12,7 +12,8 @@ const log = createLogger('APIClient');
  * same verdict as every other route: `client.ts` imports `session-core.ts`,
  * which imports the mint, so the mint cannot import `client.ts`.
  */
-export async function handleAuthError(rejectedBearer: string): Promise<'refreshed'> {
+export async function handleAuthError(rejectedBearer: string, epoch = getEpoch()): Promise<'refreshed'> {
+  if (epoch !== getEpoch()) throw new AuthenticationError('Its session is over'); // Not for the next one's host to judge.
   // The epoch moves only when the session ENDS — below, on 'ended', never
   // before the host has answered. A 401 is not yet a verdict: the host may
   // hold a newer credential for the same session ('refreshed'), and bumping
@@ -58,7 +59,7 @@ export async function handleAuthError(rejectedBearer: string): Promise<'refreshe
   // notification arrives: their continuations must not land for a session the
   // host has just ended. `signOutLocally` bumps again when it runs; a second
   // bump is harmless.
-  bumpEpoch();
+  if (epoch === getEpoch()) bumpEpoch();
 
   // Trigger re-authentication flow
   // This will be handled by the UI components

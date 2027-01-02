@@ -126,6 +126,7 @@ async function refreshSessionOnce(
   // perfectly good session (another account signed in on this browser).
   const existing = (await ownedStorage.get(['sessionId', 'sessionUserId'])) as
     { sessionId?: string; sessionUserId?: string };
+  if (getEpoch() !== epoch) return; // While it was read.
   if (existing.sessionId && existing.sessionUserId === owner) {
     log.debug('Session already refreshed by a concurrent caller; skipping create');
     return;

@@ -6,6 +6,7 @@ import { authenticatedFetchWithRetry, prepareBody } from "../client";
 import { createLogger } from "../../utils/logger";
 import { credentialWaitMs, turnTimingFor } from "../../utils/keyed-turn-retry";
 import { caseCacheManager } from "../../cache/case-cache";
+import { getEpoch } from "../../state/session-epoch";
 import { isRetryableError } from "../../utils/retry";
 import { AuthenticationError, CaseNotFoundError, CredentialUnavailableError, isUnlabelledNotFound, SessionExpiredError, SessionSwitchedError } from "../../errors/types";
 import {
@@ -538,6 +539,7 @@ export async function createCase(
   // (see submitTurn and the resilientOperation `idempotent` flag). The key must
   // match the backend format `^[a-zA-Z0-9_-]+$` (8–255 chars); optimistic ids and
   // UUIDs both satisfy it.
+  const epoch = getEpoch();
   const response = await authenticatedFetchWithRetry(`${await getApiTransport().baseUrl()}/api/v1/cases`, {
     method: 'POST',
     body: prepareBody(data),
@@ -545,7 +547,7 @@ export async function createCase(
     ...(options?.idempotencyKey
       ? { headers: { 'Idempotency-Key': options.idempotencyKey } }
       : {})
-  });
+  }, undefined, epoch);
 
   // Parse response - API returns CaseSummary directly per OpenAPI spec
   const caseData = await response.json();
@@ -756,6 +758,7 @@ export async function submitTurn(
   options?: { signal?: AbortSignal; idempotencyKey?: string; deadlineLeftMs?: number; onAccepted?: () => void }
 ): Promise<TurnResponse> {
   const calledAt = Date.now();
+  const epoch = getEpoch();
   const signal = options?.signal;
   const idempotencyKey = options?.idempotencyKey;
   if (signal?.aborted) throw createAbortError();
@@ -794,7 +797,7 @@ export async function submitTurn(
     // turn. Callers derive the key from the turn's stable optimistic message id
     // so auto- AND manual-retries of the same turn share one key.
     ...(idempotencyKey ? { headers: { 'Idempotency-Key': idempotencyKey } } : {})
-  }, (await turnTimingFor(request)).requestTimeoutMs);
+  }, (await turnTimingFor(request)).requestTimeoutMs, epoch);
 
   const POLL_INITIAL_MS = Number(import.meta.env.VITE_POLL_INITIAL_MS ?? 1500);
   const POLL_BACKOFF = Number(import.meta.env.VITE_POLL_BACKOFF ?? 1.5);
@@ -825,6 +828,7 @@ export async function submitTurn(
       // Caller cancelled (e.g. the side panel unmounted) — stop polling now
       // rather than continuing to hammer the job endpoint for up to 10 minutes.
       if (signal?.aborted) throw createAbortError();
+      if (epoch !== getEpoch()) throw new SessionSwitchedError();
       let json: any;
       try {
         // authenticatedFetchWithRetry throws an enriched HTTPError on any non-OK

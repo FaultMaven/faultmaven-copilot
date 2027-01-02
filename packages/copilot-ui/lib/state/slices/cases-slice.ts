@@ -783,6 +783,7 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
 
       try {
         await caseCacheManager.invalidateCache();
+        if (epoch !== getEpoch()) return;
         if (isTerminal) {
           // The case read carries the outcome record the closed surfaces render
           // (#2615), which a list row lacks. `readCaseBack` resolves an

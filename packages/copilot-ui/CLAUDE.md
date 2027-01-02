@@ -635,7 +635,8 @@ close, reports); delete is the creator's.
   - From its claim on, a page writes through `ownedStorage` only while the stored
     owner is its own; a refused write is dropped. Sign-out's removal leaves the
     store alone when the owner is another account by then; what the page holds in
-    memory is reset by every sign-out, whoever owns the store. A new field of the
+    memory, the answers in `queryClient` too, is reset by every sign-out, whoever
+    owns the store. A new field of the
     store that holds something of an account is reset in `signOutLocally` (a test
     lists the fields that stay). A context that never claims (the background
     worker, the options page) writes unchecked by owner, but under the same lock:
@@ -644,15 +645,27 @@ close, reports); delete is the creator's.
   - Claim, fenced write and removal take one Web Lock (`exclusively`). It is the
     innermost: **nothing inside it takes a lock or calls `ownedStorage`**, which
     would wait for the lock its caller holds. Use the store you were given.
-  - A closing page cannot wait for a lock. It leaves its unsaved change in one
-    `set` call, with its owner and its mark (`UNLOAD_RECORD_KEY`). Only a claim
-    reads it: applied if it is the claimer's and later than `LAST_SAVE_KEY`, the
-    mark every save stores with its data, and removed either way; one the store
-    refuses waits for the next claim. Never hydrate from it, and hydrate through
-    `hydrateStore`, which is no change to save. The page may live on
-    (`beforeunload` is not the end), so its save stays scheduled.
+  - A closing page starts its save and does not wait. What is stored may be behind
+    what the page shows, by the change that was not saved. While the store is full,
+    saves fail, and what changed meanwhile lasts until the panel closes, or has read
+    after it opened again.
+  - A rename and a pin are saved at once (`saveNow`), not after a second: a page that
+    closes before the lock is granted still loses them. Before the page has read what
+    is stored, `saveNow` does nothing: it would put less over it.
+  - Hydrate through `hydrateStore`, which is no change to save; nor is a sign-out's
+    reset. A panel mounted again on its page starts its save before it claims and reads
+    after it; a change made meanwhile is saved first too, and read again. What the
+    first mount reads replaces a pin or a rename made in that moment.
+  - A write into the store after an `await` checks the epoch taken before it, also
+    where only the component that asked is gone: store actions outlive it. So do
+    a create, a turn, an upload and the session mint, last thing before they go out, the
+    first time or again: the transport is by then the next account's. Pass the action's
+    epoch (`authenticatedFetchWithRetry`): the default is taken after the address was read.
   - A host says a sign-out with `accountSignedOut(userId)` (`index.ts`): with no
-    panel mounted nobody hears `subscribeAuthState`.
+    panel mounted nobody hears `subscribeAuthState`. It is ignored only while
+    another account is the page's present one.
+  - The same user said again by `subscribeAuthState` reloads nothing, while the
+    panel waits for its claim or once it is open. After a `null` it does.
   - State in memory that outlives a session goes by the session epoch, as
     `inFlightDeltaFetches` does.
 - **Read-only open case** (`lib/cases/driver.ts`): the extension host's

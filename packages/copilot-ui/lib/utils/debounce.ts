@@ -42,7 +42,7 @@ export interface DebounceOptions {
 export function debounce<T extends (...args: any[]) => any>(
   func: T,
   options: DebounceOptions
-): DebounceFunction<T> & { cancel: () => void; flush: () => void } {
+): DebounceFunction<T> & { cancel: () => void; flush: () => ReturnType<T> | undefined } {
   const { wait, leading = false, maxWait } = options;
 
   let timeoutId: ReturnType<typeof setTimeout> | null = null;
@@ -102,7 +102,6 @@ export function debounce<T extends (...args: any[]) => any>(
   };
 
   const trailingEdge = (time: number) => {
-    if (timeoutId) clearTimeout(timeoutId); // A flush: what is scheduled from here on waits its own time.
     timeoutId = null;
 
     // Clear maxWait timeout if it exists
@@ -177,5 +176,5 @@ export function debounce<T extends (...args: any[]) => any>(
   debounced.cancel = cancel;
   debounced.flush = flush;
 
-  return debounced as DebounceFunction<T> & { cancel: () => void; flush: () => void };
+  return debounced as DebounceFunction<T> & { cancel: () => void; flush: () => ReturnType<T> | undefined };
 }

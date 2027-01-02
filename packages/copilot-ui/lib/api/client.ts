@@ -1,7 +1,8 @@
-import { AuthenticationError, CredentialUnavailableError, SessionExpiredError, UserFacingError } from '../errors/types';
+import { AuthenticationError, CredentialUnavailableError, SessionExpiredError, SessionSwitchedError, UserFacingError } from '../errors/types';
 import { getAuthHeaders } from './fetch-utils';
 import { clearPersistedSessionIf, refreshSession } from './session-core';
 import { handleAuthError } from './auth-verdict';
+import { getEpoch } from '../state/session-epoch';
 import { createLogger } from '../utils/logger';
 import { fetchWithTimeout } from '../utils/fetch-timeout';
 import { errorBodyText } from '../errors/error-body';
@@ -78,10 +79,10 @@ async function handleSessionExpired(sentSessionId?: string): Promise<void> {
 export async function authenticatedFetchWithRetry(
   url: string,
   options: RequestInit = {},
-  timeoutMs?: number
+  timeoutMs?: number, epoch = getEpoch()
 ): Promise<Response> {
   try {
-    return await authenticatedFetch(url, options, timeoutMs);
+    return await authenticatedFetch(url, options, timeoutMs, epoch);
   } catch (error) {
     // If session expired, refresh and retry once
     if (error instanceof SessionExpiredError ||
@@ -94,7 +95,7 @@ export async function authenticatedFetchWithRetry(
         await refreshSession();
 
         // Retry the request with the same options
-        return await authenticatedFetch(url, options, timeoutMs);
+        return await authenticatedFetch(url, options, timeoutMs, epoch);
       } catch (refreshError) {
         // Covers both a failed refresh and a retry that 401s again (no second
         // retry — the error propagates rather than looping).
@@ -189,9 +190,10 @@ async function requestHeaders(options: RequestInit): Promise<Record<string, stri
 async function authenticatedFetchAfterRefresh(
   url: string,
   options: RequestInit,
-  timeoutMs: number,
+  timeoutMs: number, epoch: number,
 ): Promise<Response> {
   const headers = await requestHeaders(options);
+  if (epoch !== getEpoch()) throw new SessionSwitchedError();
   const response = await fetchWithTimeout(url, { ...options, headers }, timeoutMs);
 
   // Still rejected, with a credential the host renewed moments ago. It
@@ -207,10 +209,11 @@ async function authenticatedFetchAfterRefresh(
 export async function authenticatedFetch(
   url: string,
   options: RequestInit = {},
-  timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS
+  timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS, epoch = getEpoch()
 ): Promise<Response> {
   try {
     const mergedHeaders = await requestHeaders(options);
+    if (epoch !== getEpoch()) throw new SessionSwitchedError();
 
     // Did we actually attach a credential? getAuthHeaders returns no
     // Authorization header when the host could not produce a token and could
@@ -270,8 +273,8 @@ export async function authenticatedFetch(
       // this is 'refreshed': retry once. `getAuthHeaders` now reads the
       // renewed bearer, and a second 401 surfaces without asking the host
       // again, and without a sign-out the host never declared.
-      await handleAuthError(sentBearer);
-      return await authenticatedFetchAfterRefresh(url, options, timeoutMs);
+      await handleAuthError(sentBearer, epoch);
+      return await authenticatedFetchAfterRefresh(url, options, timeoutMs, epoch);
     }
 
     if (!response.ok) throw await refusalError(response);

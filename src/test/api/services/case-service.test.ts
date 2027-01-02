@@ -3,6 +3,7 @@ import * as caseService from '@faultmaven/copilot-ui/lib/api/services/case-servi
 import vocabularies from '@faultmaven/copilot-ui/types/contract-vocabularies.json';
 import * as client from '@faultmaven/copilot-ui/lib/api/client';
 import { caseCacheManager } from '@faultmaven/copilot-ui/lib/cache/case-cache';
+import { getEpoch } from '@faultmaven/copilot-ui/lib/state/session-epoch';
 import {
   AuthenticationError,
   CaseNotFoundError,
@@ -95,7 +96,9 @@ describe('Case Service', () => {
         expect.objectContaining({
           method: 'POST',
           body: JSON.stringify(request)
-        })
+        }),
+        undefined,
+        getEpoch() // The session that asked, for the client to compare.
       );
       expect(result.case_id).toEqual('case-123');
       expect(result.title).toEqual('New Case');
@@ -598,7 +601,8 @@ describe('Case Service', () => {
           credentials: 'include'
         }),
         // No published bound in this suite: the fallback request timeout.
-        301_000 // 300 s + ceil(10 bytes / 125 000) s
+        301_000, // 300 s + ceil(10 bytes / 125 000) s
+        getEpoch()
       );
 
       // Verify FormData was sent (body is FormData instance)

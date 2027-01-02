@@ -36,7 +36,7 @@ import type { UserFacingError } from "../../lib/errors/types";
 import { createLogger } from "../../lib/utils/logger";
 import { notifyCaseChanged } from "./hooks/case-changed";
 import { getKnowledgeDocument } from "../../lib/api";
-import { useAppStore, debouncedPersist } from "../../lib/state/store";
+import { useAppStore, debouncedPersist, saveNow } from "../../lib/state/store";
 import { SignedInElsewhereError } from "../../lib/stored-data";
 import { openCaseArchived, realCaseId } from "../../lib/state/slices/cases-slice";
 import { queryClient } from "../../lib/api/query-client";
@@ -231,8 +231,11 @@ function useSignedInUser(session: WiredHost['session']): { recorded: boolean; re
   // sign-out elsewhere, or a different account signing in. Only the host can observe that,
   // so it reports it and the store reacts. Signing out FENCES the session before the panel
   // unmounts, so an in-flight writer's queued continuation does not repopulate the state.
+  const open = useRef<WiredHost['session'] | null>(null);
   const reported = useCallback((user: HostUser | null) => {
     if (user?.id !== session.user.id) endedSessions.add(session);
+    // Who waits here already is nobody new, for whom the page would reload.
+    else if (open.current !== session && !endedSessions.has(session)) return;
     applyHostAuthState(user);
   }, [session, applyHostAuthState]);
   // Before the claim below, which then misses nothing that is said.
@@ -242,7 +245,9 @@ function useSignedInUser(session: WiredHost['session']): { recorded: boolean; re
     let mounted = true;
     const record = () => {
       if (!mounted || endedSessions.has(session)) return;
+      saveNow(); // Mounted again on this page: queued for the lock before the claim is.
       const claim = useAppStore.getState().recordSignedInUser(session);
+      open.current = claim ? null : session;
       if (!claim) setRecorded(session.user.id);
       else claim.then(record, (error) => {
         if (!mounted) return;
@@ -636,6 +641,7 @@ function CopilotPanelContent({
                 if (newSet.has(id)) newSet.delete(id);
                 else newSet.add(id);
                 setPinnedCases(newSet);
+                saveNow(); // Only this browser keeps it.
               }}
               onAfterDelete={() => { }}
               onCasesLoaded={() => { }}

@@ -107,6 +107,7 @@ export type RefusedWriteReading = 'gone' | 'driven_by_other' | 'unexplained';
  * refusal is something else, and the caller says what the server said.
  */
 export async function readBackRefusedWrite(caseId: string, epoch: number): Promise<RefusedWriteReading> {
+  if (epoch !== getEpoch()) return 'unexplained';
   const read = await useAppStore.getState().readCaseBack(caseId);
   if (epoch !== getEpoch()) return 'unexplained';
   if (read.kind === 'gone') return 'gone';

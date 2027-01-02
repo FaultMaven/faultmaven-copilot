@@ -298,7 +298,7 @@ export function ExtensionApp() {
       // And TAKE THE MARK BACK. `markSessionEnding()` is a promise that this
       // document is going away; the catch is proof that it is not. The flag
       // gates the whole debounced persist, not just the beforeunload flush, and
-      // the only two places that clear it are store writes the local sign-in
+      // the only other place that clears it is a store write the local sign-in
       // path never performs — it broadcasts nothing, so the reload IS the
       // hand-off. Left set, the panel stays up with persistence dead for the
       // life of the document.

@@ -9,6 +9,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import CopilotPanel, { type InitialCase } from '@faultmaven/copilot-ui/shared/ui/CopilotPanel';
+import { bumpEpoch } from '@faultmaven/copilot-ui/lib/state/session-epoch';
 import { useAppStore, debouncedPersist, CONVERSATION_CACHE_VERSION, CONVERSATION_CACHE_VERSION_KEY } from '@faultmaven/copilot-ui/lib/state/store';
 import { setApiTransport } from '@faultmaven/copilot-ui/lib/api/transport';
 import { setHostStore } from '@faultmaven/copilot-ui/lib/host-store';
@@ -84,6 +85,7 @@ function serve(path: string, method: string) {
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  bumpEpoch(); // A page just loaded, which has read nothing yet.
   vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: false }));
   Element.prototype.scrollIntoView = vi.fn(); // the renamed row; jsdom has none
   row = { ...LIVE_ROW };

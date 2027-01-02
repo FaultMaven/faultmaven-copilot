@@ -454,7 +454,7 @@ describe('ExtensionApp — the gate above the shared panel', () => {
    *
    * `markSessionEnding()` is a promise that this document is going away, and it
    * gates the WHOLE debounced persist (`store.ts`), not just the beforeunload
-   * flush. The only two places that clear it are store writes the local sign-in
+   * flush. The only other place that clears it is a store write the local sign-in
    * path never performs — it broadcasts nothing, so the reload is the entire
    * hand-off. Left set by a reload that did not happen, the panel stays up with
    * nothing written to storage for the life of the document.

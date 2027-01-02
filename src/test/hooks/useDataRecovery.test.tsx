@@ -39,15 +39,17 @@ vi.mock('@faultmaven/copilot-ui/lib/optimistic', () => ({
 vi.mock('@faultmaven/copilot-ui/lib/state/store', () => ({
   useAppStore: {
     setState: (...a: any[]) => setState(...a),
-    getState: () => ({ handleCaseSelect })
+    getState: () => ({ handleCaseSelect, conversations: {} })
   },
   hydrateStore: (...a: any[]) => setState(...a),
+  saveNow: () => undefined,
   PERSISTED_STATE_KEYS: ['conversationTitles', 'titleSources', 'conversations', 'pinnedCases'],
   CONVERSATION_CACHE_VERSION: 2,
   CONVERSATION_CACHE_VERSION_KEY: 'conversationCacheVersion'
 }));
 
 import { useDataRecovery } from '@faultmaven/copilot-ui/shared/ui/hooks/useDataRecovery';
+import { setHostStore } from '@faultmaven/copilot-ui/lib/host-store';
 import { hostWrapper } from '../support/host';
 import type { HostStore, WiredHost } from '@faultmaven/copilot-ui/shared/host';
 
@@ -80,6 +82,8 @@ const host: WiredHost = {
     signedInUser: async () => null,
   },
 };
+// As every host installs it: what the hook removes goes through `ownedStorage`.
+beforeEach(() => setHostStore(host.store));
 const wrapper = hostWrapper(host);
 const renderRecovery = () => renderHook(() => useDataRecovery(), { wrapper });
 
