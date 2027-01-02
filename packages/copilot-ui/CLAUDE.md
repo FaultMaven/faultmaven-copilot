@@ -401,7 +401,7 @@ Invariants when touching the mapper:
 **Where a row stands** (faultmaven#3689). A row read from the server keeps its
 index there as `position`, in the store and in storage; a committed row without
 one is an answered turn of the user's own that was not read back yet, whatever
-its id. Never infer either from how many rows are held or from their turn
+its id, or a row stored before this: the next read gives it one. Never infer either from how many rows are held or from their turn
 numbers: a turn answered before a page lands is held without what precedes it.
 `fetchConversationDelta` reads from the highest position held, that row
 included, so after an own turn the next opening reads the turn back, and the
