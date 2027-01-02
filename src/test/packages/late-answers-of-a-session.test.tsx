@@ -11,11 +11,11 @@ import { useDataUpload } from '@faultmaven/copilot-ui/shared/ui/hooks/useDataUpl
 import { useMessageSubmission } from '@faultmaven/copilot-ui/shared/ui/hooks/useMessageSubmission';
 import { ErrorHandlerProvider } from '@faultmaven/copilot-ui/lib/errors';
 import { CONVERSATION_CACHE_VERSION, debouncedPersist, useAppStore } from '@faultmaven/copilot-ui/lib/state/store';
-import { bumpEpoch, clearSessionEnding } from '@faultmaven/copilot-ui/lib/state/session-epoch';
+import { bumpEpoch, clearSessionEnding, getEpoch } from '@faultmaven/copilot-ui/lib/state/session-epoch';
 import { forgetClaim } from '@faultmaven/copilot-ui/lib/owned-storage';
 import { caseCacheManager } from '@faultmaven/copilot-ui/lib/cache/case-cache';
 import { clientSessionManager } from '@faultmaven/copilot-ui/lib/session/client-session-manager';
-import { setApiTransport } from '@faultmaven/copilot-ui/lib/api/transport';
+import { setApiTransport, type ApiTransport } from '@faultmaven/copilot-ui/lib/api/transport';
 import { setHostStore } from '@faultmaven/copilot-ui/lib/host-store';
 import type { HostUser, WiredHost } from '@faultmaven/copilot-ui/shared/host';
 import { createStubHost, hostWrapper } from '../support/host';
@@ -59,6 +59,9 @@ const signsInNext = async (user: HostUser, hers?: { unmount: () => void }) => {
   await mount(user);
 };
 const bobTakesOver = (hers?: { unmount: () => void }) => signsInNext(BOB, hers);
+/** The host's side of the API from here on: that of whoever's panel is open. */
+const connects = (as: Partial<ApiTransport>) => setApiTransport({ baseUrl: async () => 'http://localhost:8090', accessToken: async () => 't',
+  sessionId: async () => null, clearSession: async () => undefined, onUnauthorized: async () => 'ended' as const, ...as });
 const menu = (title: string, item: string) => {
   fireEvent.click(screen.getByRole('button', { name: `Menu for ${title}` }));
   fireEvent.click(screen.getByText(item));
@@ -79,8 +82,7 @@ beforeEach(async () => {
   tabs = sharedStore('chrome.storage', { hasCompletedFirstRun: true, faultmaven_data_owner_id: 'alice', faultmaven_current_case: 'case-a',
     conversationCacheVersion: CONVERSATION_CACHE_VERSION, faultmaven_owned_keys: ['conversationCacheVersion', 'faultmaven_current_case'] });
   setHostStore(tabs.store);
-  setApiTransport({ baseUrl: async () => 'http://localhost:8090', accessToken: async () => 't', sessionId: async () => null,
-    clearSession: async () => undefined, onUnauthorized: async () => 'ended' as const });
+  connects({});
   held = '';
   answer = async () => { throw new Error('nothing was held'); };
   fetchWithTimeout.mockImplementation((url: string, init: { method?: string; body?: string } = {}) => {
@@ -185,15 +187,18 @@ describe('a request of a session that is over', () => {
   const theWaitIsOver = async () => { await act(async () => { waiting.splice(0).forEach((run) => run()); }); await settle(); };
 
   const QUESTION = 'Why is the disk full?';
+  type Ask = () => (question: string) => unknown;
+  const useAsMessage: Ask = () => useMessageSubmission().handleQuerySubmit;
+  const useAsUpload: Ask = () => { const { handleTurnSubmit } = useDataUpload(); return (query) => handleTurnSubmit({ query } as never); };
   /** Alice asks in a new chat. Her panel closes at once, so that nothing aborts the turn. */
-  const ask = async () => {
+  const ask = async (way = useAsMessage) => {
     useAppStore.setState({ currentUser: ALICE, sessionId: 's-alice' } as never);
     const wrap = hostWrapper(stub.host);
-    const { result, unmount } = renderHook(() => useMessageSubmission(), {
+    const { result, unmount } = renderHook(way, {
       wrapper: ({ children }) => wrap({ children: <ErrorHandlerProvider>{children}</ErrorHandlerProvider> }) as React.ReactElement,
     });
     held = 'POST /api/v1/cases';
-    await act(async () => { void result.current.handleQuerySubmit(QUESTION); });
+    await act(async () => { void result.current(QUESTION); });
     await settle();
     unmount();
   };
@@ -242,6 +247,90 @@ describe('a request of a session that is over', () => {
       nothingOfItInThePage();
     });
 
+  it('a create whose token was refused does not go out with the next account\'s, nor is their host asked about it', async () => {
+    await ask();
+    await bobTakesOver();
+    const onUnauthorized = vi.fn(async () => 'refreshed' as const);
+    connects({ accessToken: async () => 'of-bob', onUnauthorized });
+    const his = getEpoch();
+    await answer(401, { detail: 'Unauthorized' });
+    expect(sent('POST', '/api/v1/cases')).toHaveLength(1);
+    expect(onUnauthorized).not.toHaveBeenCalled();
+    expect(getEpoch()).toBe(his);
+    nothingOfItInThePage();
+  });
+
+  it.each(['refreshed', 'ended'] as const)('nor once her own host says "%s", and the next session goes on', async (outcome) => {
+    let says = (_outcome: 'refreshed' | 'ended') => {};
+    connects({ onUnauthorized: () => new Promise((resolve) => { says = resolve; }) });
+    await ask();
+    await answer(401, { detail: 'Unauthorized' });
+    await bobTakesOver();
+    connects({ accessToken: async () => 'of-bob' });
+    const his = getEpoch();
+    await act(async () => { says(outcome); });
+    await settle();
+    expect(sent('POST', '/api/v1/cases')).toHaveLength(1);
+    expect(getEpoch()).toBe(his);
+    nothingOfItInThePage();
+  });
+
+  it.each([['message', useAsMessage], ['upload', useAsUpload]] as const)('a turn that waits for its timing is not sent at all (%s)', async (way, hook) => {
+    connects({ baseUrl: async () => `http://${way}.test:8090` }); // Nothing is known of this server yet.
+    await ask(hook);
+    const create = answer;
+    held = 'GET /api/v1/meta/capabilities';
+    await create(201, row('alice', 'case-new', 'Case-261201-1'));
+    await bobTakesOver();
+    await answer(404, {});
+    expect(sent('POST', '/api/v1/cases/case-new/turns')).toEqual([]);
+    nothingOfItInThePage();
+  });
+
+  /** What the host is asked for from here on waits until the returned function is called. */
+  const slow = (what: 'baseUrl' | 'accessToken', says: string) => {
+    let free = () => {};
+    const freed = new Promise<void>((resolve) => { free = resolve; });
+    connects({ [what]: async () => { await freed; return says; } });
+    return async () => { await act(async () => { free(); }); await settle(); };
+  };
+
+  it.each([['address', 'baseUrl', 'http://localhost:8090'], ['token', 'accessToken', 'of-alice']] as const)(
+    'a create that waits for the %s is not sent at all', async (_what, what, says) => {
+      const release = slow(what, says);
+      await ask();
+      await bobTakesOver();
+      connects({ accessToken: async () => 'of-bob' });
+      await release();
+      expect(sent('POST', '/api/v1/cases')).toEqual([]);
+      nothingOfItInThePage();
+    });
+
+  it('a further attempt at a turn that waits for the address is not either', async () => {
+    await ask();
+    const create = answer;
+    held = 'POST /api/v1/cases/case-new/turns';
+    await create(201, row('alice', 'case-new', 'Case-261201-1'));
+    await answer(504, {});
+    const release = slow('baseUrl', 'http://localhost:8090');
+    await theWaitIsOver();
+    await bobTakesOver();
+    connects({ accessToken: async () => 'of-bob' });
+    await release();
+    expect(sent('POST', '/api/v1/cases/case-new/turns')).toHaveLength(1);
+    nothingOfItInThePage();
+  });
+
+  it('a case that changed under a turn is not read back for the next account', async () => {
+    await ask();
+    const create = answer;
+    held = 'POST /api/v1/cases/case-new/turns';
+    await create(201, row('alice', 'case-new', 'Case-261201-1'));
+    await bobTakesOver();
+    await answer(409, { detail: 'Changed' }, { 'x-error-code': 'CASE_VERSION_CONFLICT' });
+    expect(sent('GET', '/api/v1/cases/case-new')).toEqual([]);
+  });
+
   it('a title refused to the former account is not read back for the next one', async () => {
     const hers = await mount(ALICE);
     held = 'POST /api/v1/cases/case-a2/title';
@@ -255,14 +344,79 @@ describe('a request of a session that is over', () => {
   });
 });
 
-describe('a session that ends while the storage is slow', () => {
-  /** Holds the operations `which` names until the returned function is called. */
-  const hold = (which: (op: Op) => boolean) => {
-    let free = () => {};
-    const freed = new Promise<void>((resolve) => { free = resolve; });
-    tabs.browser.at = (op) => (which(op) ? freed : undefined);
-    return async () => { await act(async () => { free(); }); await settle(); };
+/** Holds the operations `which` names, or the first of them alone, until the returned function is called. */
+const hold = (which: (op: Op) => boolean, { once = false } = {}) => {
+  let over = false;
+  let free = () => {};
+  const freed = new Promise<void>((resolve) => { free = resolve; });
+  tabs.browser.at = (op) => { if (over || !which(op)) return undefined; over = once; return freed; };
+  return async () => { await act(async () => { free(); }); await settle(); };
+};
+
+describe('the server session of an account that has signed out, still being made', () => {
+  /** Alice's panel asks for hers; Bob's opens, whose host would end his session for a refused token. */
+  const bobInstead = async () => {
+    await bobTakesOver();
+    const onUnauthorized = vi.fn(async () => 'ended' as const);
+    connects({ accessToken: async () => 'of-bob', onUnauthorized });
+    return { onUnauthorized, his: getEpoch() };
   };
+  const mints = () => sent('POST', '/api/v1/sessions').map(([, init]) => init.headers.Authorization);
+  const begins = async () => {
+    useAppStore.setState({ currentUser: ALICE } as never);
+    void useAppStore.getState().initializeSession(true, 'alice');
+    await settle();
+  };
+  const bobIsSignedIn = ({ onUnauthorized, his }: Awaited<ReturnType<typeof bobInstead>>) => {
+    expect(onUnauthorized).not.toHaveBeenCalled();
+    expect(getEpoch()).toBe(his);
+    expect(useAppStore.getState()).toMatchObject({ currentUser: { id: 'bob' }, sessionId: 's-bob' });
+    expect(tabs.data()).toMatchObject({ sessionId: 's-bob', sessionUserId: 'bob' });
+    expect(screen.getByText('Of Bob')).toBeInTheDocument();
+  };
+
+  it('is not asked for with the next one\'s token once the address is known', async () => {
+    let free = () => {};
+    const freed = new Promise<string>((resolve) => { free = () => resolve('http://localhost:8090'); });
+    connects({ accessToken: async () => 'of-alice', baseUrl: () => freed });
+    await begins();
+    const bob = await bobInstead();
+    await act(async () => { free(); });
+    await settle();
+    expect(mints()).toEqual(['Bearer of-bob']);
+    bobIsSignedIn(bob);
+  });
+
+  it('nor once the stored one is read', async () => {
+    const release = hold((op) => op.kind === 'get' && op.keys.includes('sessionUserId'), { once: true });
+    await begins();
+    const bob = await bobInstead();
+    await release();
+    expect(mints()).toEqual(['Bearer of-bob']);
+    bobIsSignedIn(bob);
+  });
+
+  it.each([['its token was refused', 401, { detail: 'Unauthorized' }], ['the one it resumes has expired', 404, { detail: 'Session expired' }]])(
+    'nor a second time when %s', async (_what, status, body) => {
+      connects({ accessToken: async () => 'of-alice' });
+      held = 'POST /api/v1/sessions';
+      await begins();
+      const bob = await bobInstead();
+      await answer(status, body);
+      expect(mints()).toEqual(['Bearer of-alice', 'Bearer of-bob']);
+      bobIsSignedIn(bob);
+    });
+
+  it('is made all the same for an account still here', async () => {
+    held = 'POST /api/v1/sessions';
+    await begins();
+    await answer(404, { detail: 'Session expired' });
+    expect(mints()).toHaveLength(2);
+    expect(useAppStore.getState().sessionId).toBe('s-alice');
+  });
+});
+
+describe('a session that ends while the storage is slow', () => {
   const signOut = () => act(() => useAppStore.getState().applyHostAuthState(null));
 
   it('as an upload\'s new case is stored: its turn is not sent, and no row of it is shown', async () => {

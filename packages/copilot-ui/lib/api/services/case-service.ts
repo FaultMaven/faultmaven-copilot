@@ -539,6 +539,7 @@ export async function createCase(
   // (see submitTurn and the resilientOperation `idempotent` flag). The key must
   // match the backend format `^[a-zA-Z0-9_-]+$` (8–255 chars); optimistic ids and
   // UUIDs both satisfy it.
+  const epoch = getEpoch();
   const response = await authenticatedFetchWithRetry(`${await getApiTransport().baseUrl()}/api/v1/cases`, {
     method: 'POST',
     body: prepareBody(data),
@@ -546,7 +547,7 @@ export async function createCase(
     ...(options?.idempotencyKey
       ? { headers: { 'Idempotency-Key': options.idempotencyKey } }
       : {})
-  });
+  }, undefined, epoch);
 
   // Parse response - API returns CaseSummary directly per OpenAPI spec
   const caseData = await response.json();
@@ -796,7 +797,7 @@ export async function submitTurn(
     // turn. Callers derive the key from the turn's stable optimistic message id
     // so auto- AND manual-retries of the same turn share one key.
     ...(idempotencyKey ? { headers: { 'Idempotency-Key': idempotencyKey } } : {})
-  }, (await turnTimingFor(request)).requestTimeoutMs);
+  }, (await turnTimingFor(request)).requestTimeoutMs, epoch);
 
   const POLL_INITIAL_MS = Number(import.meta.env.VITE_POLL_INITIAL_MS ?? 1500);
   const POLL_BACKOFF = Number(import.meta.env.VITE_POLL_BACKOFF ?? 1.5);

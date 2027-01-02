@@ -657,8 +657,10 @@ close, reports); delete is the creator's.
     after it; a change made meanwhile is saved first too, and read again. What the
     first mount reads replaces a pin or a rename made in that moment.
   - A write into the store after an `await` checks the epoch taken before it, also
-    where only the component that asked is gone: store actions outlive it. So does a
-    request before it goes out again: the transport is by then the next account's.
+    where only the component that asked is gone: store actions outlive it. So do
+    a create, a turn, an upload and the session mint, last thing before they go out, the
+    first time or again: the transport is by then the next account's. Pass the action's
+    epoch (`authenticatedFetchWithRetry`): the default is taken after the address was read.
   - A host says a sign-out with `accountSignedOut(userId)` (`index.ts`): with no
     panel mounted nobody hears `subscribeAuthState`. It is ignored only while
     another account is the page's present one.

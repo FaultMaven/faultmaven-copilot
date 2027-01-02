@@ -5,7 +5,7 @@ import { createLogger } from '../utils/logger';
 import { getAuthHeaders } from '../api/fetch-utils';
 import { fetchWithTimeout } from '../utils/fetch-timeout';
 import { errorBodyText } from '../errors/error-body';
-import { AuthenticationError, CredentialUnavailableError } from '../errors/types';
+import { AuthenticationError, CredentialUnavailableError, SessionSwitchedError } from '../errors/types';
 import { handleAuthError } from '../api/auth-verdict';
 import { getEpoch } from '../state/session-epoch';
 import type { HostStore } from '../../shared/host';
@@ -124,6 +124,7 @@ export class ClientSessionManager {
     askHost: boolean,
     userContext?: any,
     timeoutMinutes?: number,
+    epoch = getEpoch(),
   ): Promise<SessionCreateResponse> {
     const clientId = await this.getOrCreateClientId();
     const apiUrl = await getApiTransport().baseUrl();
@@ -151,6 +152,7 @@ export class ClientSessionManager {
       // Signed out: the host had no credential and no transient reason
       // (faultmaven#2167).
       if (!bearer) throw new AuthenticationError('No credential to mint a session with');
+      if (epoch !== getEpoch()) throw new SessionSwitchedError();
       const response = await fetchWithTimeout(`${apiUrl}/api/v1/sessions`, {
         method: 'POST',
         headers: { ...authHeaders },
@@ -167,7 +169,7 @@ export class ClientSessionManager {
       if (!askHost) throw new CredentialUnavailableError('The session mint was refused');
       // Throws on 'ended', after its epoch bump, and on 'unavailable', with no
       // bump: the session slice's ensure retries it.
-      await handleAuthError(bearer);
+      await handleAuthError(bearer, epoch);
       ({ response, bearer } = await send());
       session = await this.ownedSession(response, expectedOwner);
       // Rejected again with the bearer the host just renewed. Not a second
@@ -258,6 +260,7 @@ export class ClientSessionManager {
     userContext?: any,
     timeoutMinutes?: number,
   ): Promise<SessionCreateResponse> {
+    const epoch = getEpoch();
     try {
       const response = await this.createSession(expectedOwner, userContext, timeoutMinutes);
 
@@ -277,7 +280,7 @@ export class ClientSessionManager {
         await this.clearClientId();
         // At most one host verdict per ensure: the first attempt may already
         // have taken one.
-        return await this.mint(expectedOwner, false, userContext, timeoutMinutes);
+        return await this.mint(expectedOwner, false, userContext, timeoutMinutes, epoch);
       }
       // Re-throw other errors
       throw error;

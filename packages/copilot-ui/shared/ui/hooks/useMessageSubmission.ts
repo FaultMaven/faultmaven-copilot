@@ -168,6 +168,7 @@ export function useMessageSubmission(onCaseChanged?: (caseId: string) => void) {
         intentData: intent ? { ...intent } : undefined,
       };
       const timing = await turnTimingFor(turnRequest);
+      if (epoch !== getEpoch()) return;
       const startedAt = Date.now();
       const { onAccepted, ...policy } = keyedTurnRetryPolicy(timing);
       const response = await resilientOperation({
@@ -321,7 +322,7 @@ export function useMessageSubmission(onCaseChanged?: (caseId: string) => void) {
             });
             // The conflict means our copy of the case is stale — refresh it
             // from the backend case row.
-            void useAppStore.getState().refreshActiveCase(caseId);
+            if (epoch === getEpoch()) void useAppStore.getState().refreshActiveCase(caseId);
           }
 
           // Mark the op failed WITHOUT rolling back: the default rollback would

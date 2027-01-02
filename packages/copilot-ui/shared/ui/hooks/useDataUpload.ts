@@ -121,6 +121,7 @@ export function useDataUpload(onCaseChanged?: (caseId: string) => void) {
     let turnResponse: TurnResponse;
     try {
       const timing = await turnTimingFor(turnRequest);
+      if (epoch !== getEpoch()) return { success: false, message: '', sent: false };
       const startedAt = Date.now();
       const { onAccepted, ...policy } = keyedTurnRetryPolicy(timing);
       turnResponse = await resilientOperation({
