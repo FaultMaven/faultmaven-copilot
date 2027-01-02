@@ -74,8 +74,8 @@ describe('reconcileOptimisticIds', () => {
     // `ChatWindow` renders `question` and `response` off the same item
     // independently, so a row with two truthy slots is renderable. Adopting on
     // the question match must not clear the response — the content is not
-    // recoverable, since the backend row carrying it may already sit behind the
-    // delta offset. No current path mints such a row; this pins the property so
+    // recoverable, since the backend row carrying it may stand before what is
+    // read again. No current path mints such a row; this pins the property so
     // one could not silently lose data later.
     const existing = [
       row({ id: 'opt_msg_1', question: 'q', response: 'a', turn_number: 3 })
@@ -112,12 +112,23 @@ describe('reconcileOptimisticIds', () => {
       row({ id: 'm-b', notice: 'second', turn_number: 4 })
     ];
 
-    const { adopted } = reconcileOptimisticIds(existing, incoming);
+    const { rows, adopted } = reconcileOptimisticIds(existing, incoming);
 
-    // The single local notice can be claimed once; the second incoming row
-    // falls through to the append path rather than overwriting the adoption.
-    expect(adopted.has('m-a')).toBe(true);
-    expect(adopted.has('m-b')).toBe(false);
+    // Which of the two the local one is, nothing says: both are appended.
+    expect(adopted.size).toBe(0);
+    expect(rows).toBe(existing);
+  });
+
+  it('refuses an answer with two rows for one (turn, slot): a case\'s initial message is stamped turn 1, as its first turn is', () => {
+    const existing = localTurn(1, 'mine', 'answer');
+    const initial = row({ id: 'm-0', question: 'the case was opened with this', turn_number: 1 });
+    const { rows, adopted } = reconcileOptimisticIds(existing, [initial, ...backendTurn(1, 'mine', 'answer')]);
+    expect(rows.map((r) => [r.id, r.question ?? r.response])).toEqual([['opt_msg_1_1', 'mine'], ['m-1-a', 'answer']]);
+    expect([...adopted]).toEqual(['m-1-a']);
+
+    // The initial message held already, only one row is left for it.
+    const held = reconcileOptimisticIds([initial, ...existing], [initial, ...backendTurn(1, 'mine', 'answer')]);
+    expect(held.rows.map((r) => r.id)).toEqual(['m-0', 'm-1-u', 'm-1-a']);
   });
 
   it('refuses an ambiguous (turn, slot) rather than guessing', () => {

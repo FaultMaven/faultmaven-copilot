@@ -45,12 +45,12 @@ describe('cases-slice', () => {
   });
 
   describe('handleCaseSelect — delta offset', () => {
-    it('counts only committed messages for the backend offset (regression: optimistic messages must not skew pagination)', async () => {
+    it('asks from the last row read from the server; one on its way has no place there', async () => {
       useAppStore.setState({
         conversations: {
           'case-1': [
-            { id: 'm1', optimistic: false } as any,
-            { id: 'm2', optimistic: false } as any,
+            { id: 'm1', optimistic: false, position: 0 } as any,
+            { id: 'm2', optimistic: false, position: 1 } as any,
             { id: 'm3-opt', optimistic: true } as any
           ]
         }
@@ -60,7 +60,7 @@ describe('cases-slice', () => {
       // allow the fire-and-forget delta fetch to be issued
       await Promise.resolve();
 
-      expect(api.getCaseConversation).toHaveBeenCalledWith('case-1', { offset: 2 });
+      expect(api.getCaseConversation).toHaveBeenCalledWith('case-1', { offset: 1 });
     });
 
     it('uses offset 0 when there are no committed messages yet', async () => {
@@ -74,13 +74,13 @@ describe('cases-slice', () => {
       expect(api.getCaseConversation).toHaveBeenCalledWith('case-2', { offset: 0 });
     });
 
-    it('does NOT count failed (non-optimistic) items in the offset', async () => {
-      // A failed turn's AI item is optimistic:false but has NO backend row —
-      // counting it (the old `!optimistic` filter) would skip a real message.
+    it('a failed (non-optimistic) item does not move the place asked from', async () => {
+      // A failed turn's AI item is optimistic:false but has NO backend row.
       useAppStore.setState({
         conversations: {
           'case-3': [
-            { id: 'm1', optimistic: false } as any,
+            { id: 'm0', optimistic: false, position: 0 } as any,
+            { id: 'm1', optimistic: false, position: 1 } as any,
             { id: 'm2', optimistic: false, failed: true, error: true } as any
           ]
         }
@@ -95,7 +95,7 @@ describe('cases-slice', () => {
     it('does not fire a second delta fetch while one is in flight', async () => {
       let resolveFetch: (v: any) => void = () => {};
       (api.getCaseConversation as any).mockReturnValue(new Promise((r) => { resolveFetch = r; }));
-      useAppStore.setState({ conversations: { 'case-4': [{ id: 'm1', optimistic: false } as any] } });
+      useAppStore.setState({ conversations: { 'case-4': [{ id: 'm1', optimistic: false, position: 0 } as any] } });
 
       useAppStore.getState().handleCaseSelect('case-4');
       useAppStore.getState().handleCaseSelect('case-4'); // while the first is in flight
@@ -106,7 +106,7 @@ describe('cases-slice', () => {
     });
 
     it('dedups a message_id already present locally (no duplicate append)', async () => {
-      useAppStore.setState({ conversations: { 'case-5': [{ id: 'real-1', optimistic: false } as any] } });
+      useAppStore.setState({ conversations: { 'case-5': [{ id: 'real-1', optimistic: false, position: 0 } as any] } });
       (api.getCaseConversation as any).mockResolvedValue({
         messages: [
           { message_id: 'real-1', role: 'user', content: 'dup' },   // already present locally
@@ -217,9 +217,8 @@ describe('cases-slice', () => {
       // Dashboard hit, where a non-conversational row rendered as "You".
       expect(notice.question).toBeUndefined();
       expect(notice.response).toBeUndefined();
-      // …but it does carry turn_number: the turn-floor merge below needs it to
-      // place the row. Suppressing the CLAIM of turn membership is ChatWindow's
-      // job, not this mapper's.
+      // …but it does carry turn_number. Suppressing the CLAIM of turn membership
+      // is ChatWindow's job, not this mapper's.
       expect(notice.turn_number).toBe(1);
     });
 
@@ -264,10 +263,6 @@ describe('cases-slice', () => {
       // blank row would sit in the conversation as an item the user can never
       // see. `QueryRequest.query` is `min_length=1` on the backend, which admits
       // a whitespace-only message — reachable, not theoretical.
-      //
-      // The accepted cost is in the mapper comment: this case's offset is then
-      // permanently one short. Asserted below so the trade is visible in the
-      // test rather than only in prose.
       (api.getCaseConversation as any).mockResolvedValue({
         messages: [
           { message_id: 'm-1', role: 'user', content: 'why is it broken', turn_number: 1 },
@@ -289,27 +284,23 @@ describe('cases-slice', () => {
         expect(populated, `row ${m.id}`).toHaveLength(1);
       }
 
-      // …and the price: the next open offsets by 2, not by the 4 rows the
-      // backend actually holds. Pinned deliberately — if a future change makes
-      // the offset exact again (ids on TurnResponse, or an explicitly tracked
-      // offset), this expectation is the one that should be updated, and the
-      // mapper comment with it.
+      // …and the rows after it keep their places: the next open asks from the
+      // last of the 4 rows the backend holds, not from the count of the 2 here.
       (api.getCaseConversation as any).mockClear();
       useAppStore.getState().handleCaseSelect('case-blank');
       await Promise.resolve();
-      expect(api.getCaseConversation).toHaveBeenCalledWith('case-blank', { offset: 2 });
+      expect(api.getCaseConversation).toHaveBeenCalledWith('case-blank', { offset: 3 });
     });
 
     it('reconciles a locally-submitted turn instead of duplicating it (#213)', async () => {
       // The regression this closes. A turn the client submitted keeps its
       // client-minted `opt_msg_*` id — `TurnResponse` carries no backend id to
-      // adopt — so an over-read that re-reads it matched nothing by id and
-      // appended a second copy. Reachable whenever the offset stops being an
-      // exact index: here, a notice the client does not hold yet.
+      // adopt — so a read that brings it matched nothing by id and appended a
+      // second copy. Every opening after such a turn is that read.
       useAppStore.setState({
         conversations: {
           'case-dup': [
-            { id: 'm-1-u', question: 'old q', turn_number: 1, optimistic: false } as any,
+            { id: 'm-1-u', question: 'old q', turn_number: 1, optimistic: false, position: 0 } as any,
             { id: 'opt_msg_a', question: 'generate a runbook', turn_number: 2, optimistic: false } as any,
             { id: 'opt_msg_b', response: 'Creating your runbook draft.', turn_number: 2, optimistic: false } as any
           ]
@@ -317,6 +308,7 @@ describe('cases-slice', () => {
       });
       (api.getCaseConversation as any).mockResolvedValue({
         messages: [
+          { message_id: 'm-1-u', role: 'user', content: 'old q', turn_number: 1 },
           { message_id: 'm-2-u', role: 'user', content: 'generate a runbook', turn_number: 2 },
           { message_id: 'm-2-a', role: 'assistant', content: 'Creating your runbook draft.', turn_number: 2 },
           { message_id: 'm-2-sys', role: 'system', content: 'Runbook generation failed.', turn_number: 2 }
@@ -336,15 +328,12 @@ describe('cases-slice', () => {
       );
     });
 
-    it('counts a notice in the delta offset, matching what the backend counts', async () => {
-      // The offset is a count of backend rows, and the backend counts system
-      // rows too. Admitting them makes the hint exact where dropping made it
-      // under-count on every case that had one.
+    it('a notice has its place like any other row: the read starts at it when it is the last', async () => {
       useAppStore.setState({
         conversations: {
           'case-off': [
-            { id: 'm1', optimistic: false } as any,
-            { id: 'm2', optimistic: false, notice: 'Your runbook draft is ready.' } as any
+            { id: 'm1', optimistic: false, position: 0 } as any,
+            { id: 'm2', optimistic: false, position: 1, notice: 'Your runbook draft is ready.' } as any
           ]
         }
       });
@@ -352,19 +341,15 @@ describe('cases-slice', () => {
       useAppStore.getState().handleCaseSelect('case-off');
       await Promise.resolve();
 
-      expect(api.getCaseConversation).toHaveBeenCalledWith('case-off', { offset: 2 });
+      expect(api.getCaseConversation).toHaveBeenCalledWith('case-off', { offset: 1 });
     });
 
-    it('does not re-grow a bounded (suffix) conversation: incoming below the local turn floor is dropped', async () => {
-      // Local copy has been trimmed to a most-recent suffix (floor turn = 200).
-      // The delta fetch over-reads and returns the trimmed head (turn 50); it must
-      // be dropped, not re-appended, while a genuinely new turn (201) is kept.
+    it('does not re-grow a conversation stored without its start: it is read from its end', async () => {
       useAppStore.setState({
-        conversations: { 'case-6': [{ id: 'm200', optimistic: false, turn_number: 200 } as any] }
+        conversations: { 'case-6': [{ id: 'm200', optimistic: false, turn_number: 200, position: 398 } as any] }
       });
       (api.getCaseConversation as any).mockResolvedValue({
         messages: [
-          { message_id: 'old50', role: 'user', content: 'trimmed head', turn_number: 50 },
           { message_id: 'm200', role: 'user', content: 'overlap', turn_number: 200 },
           { message_id: 'new201', role: 'assistant', content: 'genuinely new', turn_number: 201 }
         ]
@@ -373,15 +358,16 @@ describe('cases-slice', () => {
       useAppStore.getState().handleCaseSelect('case-6');
       await new Promise((r) => setTimeout(r, 0));
 
+      expect((api.getCaseConversation as any).mock.calls).toEqual([['case-6', { offset: 398 }]]);
       const conv = useAppStore.getState().conversations['case-6'];
-      expect(conv.map((m: any) => m.id)).toEqual(['m200', 'new201']);
+      expect(conv.map((m: any) => [m.id, m.position])).toEqual([['m200', 398], ['new201', 399]]);
     });
 
-    it('appends the missing half of the floor/ceiling turn (same turn_number, new id)', async () => {
+    it('appends the missing half of the last turn held (same turn_number, new id)', async () => {
       // Only the user message of turn 250 is present locally; the agent reply for
-      // that same turn arrives on the delta. `turn >= floor` (not `> ceiling`) keeps it.
+      // that same turn arrives on the delta.
       useAppStore.setState({
-        conversations: { 'case-7': [{ id: 'u250', optimistic: false, turn_number: 250 } as any] }
+        conversations: { 'case-7': [{ id: 'u250', optimistic: false, turn_number: 250, position: 498 } as any] }
       });
       (api.getCaseConversation as any).mockResolvedValue({
         messages: [
@@ -399,12 +385,13 @@ describe('cases-slice', () => {
   });
 
   describe('the merge: where rows the server never took stand', () => {
-    const answered = [{ id: 'm1', question: 'why?', turn_number: 1 }, { id: 'm2', response: 'Because.', turn_number: 1 }];
+    const answered = [{ id: 'm1', question: 'why?', turn_number: 1, position: 0 }, { id: 'm2', response: 'Because.', turn_number: 1, position: 1 }];
     // As a failed turn leaves its pair: the question optimistic, the answer failed.
     const failed = [{ id: 'opt_msg_q', question: 'and now?', optimistic: true }, { id: 'opt_msg_a', response: 'Failed.', failed: true, error: true }];
     const message = (message_id: string, role: string, turn_number: number) => ({ message_id, role, content: message_id, created_at: '2026-09-01T08:00:00Z', turn_number });
     const hold = (rows: unknown[]) => useAppStore.setState({ conversations: { 'case-o': rows } } as never);
-    const serve = (...messages: unknown[]) => vi.mocked(api.getCaseConversation).mockResolvedValueOnce({ messages } as never);
+    /** The next answer: the last row held, which was asked from, and what came after it. */
+    const serve = (last: string, ...messages: unknown[]) => vi.mocked(api.getCaseConversation).mockResolvedValueOnce({ messages: [message(last, 'assistant', 1), ...messages] } as never);
     const ids = () => useAppStore.getState().conversations['case-o'].map((m) => m.id);
     const fetchLive = () => useAppStore.getState().fetchConversationDelta('case-o');
 
@@ -415,14 +402,14 @@ describe('cases-slice', () => {
       ['the failed turn, saved after all', [message('and now?', 'user', 2), message('The disk.', 'assistant', 2)], ['m1', 'm2', 'opt_msg_q', 'opt_msg_a', 'and now?', 'The disk.']],
     ])('live: %s comes after a failed turn', async (_what, incoming, order) => {
       hold([...answered, ...failed]);
-      serve(...incoming);
+      serve('m2', ...incoming);
       await fetchLive();
       expect(ids()).toEqual(order);
     });
 
     it('live: it comes before a question on its way', async () => {
       hold([...answered, { id: 'opt_msg_q', question: 'and now?', optimistic: true }, { id: 'opt_msg_a', optimistic: true, loading: true }]);
-      serve(message('m3', 'user', 2));
+      serve('m2', message('m3', 'user', 2));
       await fetchLive();
       expect(ids()).toEqual(['m1', 'm2', 'm3', 'opt_msg_q', 'opt_msg_a']);
     });
@@ -432,20 +419,20 @@ describe('cases-slice', () => {
       useAppStore.setState({ activeCaseId: 'case-o', activeCase: { case_id: 'case-o', state: 'investigating' } } as never);
       let answer = (_: unknown) => {};
       vi.mocked(api.getCaseConversation).mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }) as never);
-      serve(); // the read of the undo: nothing the one in flight does not bring
+      serve('m3'); // the read of the undo: nothing the one in flight does not bring
       const live = fetchLive();
       await useAppStore.getState().caseRefusedAsArchived('case-o', { read: false });
       vi.mocked(api.getCase).mockResolvedValueOnce({ case_id: 'case-o', state: 'investigating', archive: null } as never);
       await useAppStore.getState().readCaseBack('case-o');
       expect(api.getCaseConversation).toHaveBeenCalledTimes(1);
 
-      answer({ messages: [message('m3', 'user', 2)] });
+      answer({ messages: [message('m2', 'assistant', 1), message('m3', 'user', 2)] });
       await live;
       await vi.waitFor(() => expect(api.getCaseConversation).toHaveBeenCalledTimes(2));
       await vi.waitFor(() => expect(ids()).toEqual(['m1', 'm2', 'm3', 'opt_msg_q', 'opt_msg_a']));
 
       await new Promise((resolve) => setTimeout(resolve, 0)); // that read is over
-      serve(message('m4', 'assistant', 2));
+      serve('m3', message('m4', 'assistant', 2));
       await fetchLive();
       expect(ids()).toEqual(['m1', 'm2', 'm3', 'opt_msg_q', 'opt_msg_a', 'm4']);
     });
@@ -484,10 +471,10 @@ describe('cases-slice', () => {
     });
   });
 
-  describe('the merge: a page asked from more rows than are held when it lands', () => {
+  describe('the merge: a page whose first row is not held where it was asked from, when it lands', () => {
     const message = (n: number) => ({ message_id: `m${n}`, role: n % 2 ? 'user' : 'assistant', content: `line ${n}`, created_at: '2026-09-01T08:00:00Z', turn_number: Math.ceil(n / 2) });
     const all = Array.from({ length: 8 }, (_, i) => message(i + 1));
-    const local = (n: number) => ({ id: `m${n}`, [n % 2 ? 'question' : 'response']: `line ${n}`, turn_number: Math.ceil(n / 2) });
+    const local = (n: number) => ({ id: `m${n}`, [n % 2 ? 'question' : 'response']: `line ${n}`, turn_number: Math.ceil(n / 2), position: n - 1 });
     const six = [1, 2, 3, 4, 5, 6].map(local);
     const failed = [{ id: 'opt_msg_q', question: 'and now?', optimistic: true }, { id: 'opt_msg_a', response: 'Failed.', failed: true, error: true }];
     const hold = (...rows: unknown[]) => useAppStore.setState({ conversations: { 'case-o': rows } } as never);
@@ -503,46 +490,62 @@ describe('cases-slice', () => {
     const asked = (times: number) => vi.waitFor(() => expect(api.getCaseConversation).toHaveBeenCalledTimes(times));
     const fetchIt = (options = {}) => useAppStore.getState().fetchConversationDelta('case-o', options);
 
-    it('is not written; asked for once more, from what is held', async () => {
+    it('is not written; all of it is asked for once more', async () => {
       const [first, second] = [request(), request()];
       hold(...six);
       const done = fetchIt();
       hold(...failed);
-      first.land(all.slice(6));
+      first.land(all.slice(5));
       await asked(2);
       expect(ids()).toEqual(['opt_msg_q', 'opt_msg_a']);
       second.land(all);
       expect(await done).toBe(true);
-      expect(offsets()).toEqual([6, 0]);
+      expect(offsets()).toEqual([5, 0]);
       expect(ids().filter((id) => id.startsWith('m'))).toEqual(all.map((m) => m.message_id));
     });
 
     it.each([
       ['as many', six, ['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8']],
-      ['more, a turn having come in meanwhile', [...six, { id: 'n7', question: 'mine', turn_number: 4 }, { id: 'n8', notice: 'done', turn_number: 4 }], ['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'n7', 'n8', 'm7', 'm8']],
+      ['more, a turn having come in meanwhile', [...six, { id: 'n7', question: 'mine', turn_number: 4 }, { id: 'n8', notice: 'done', turn_number: 4 }], ['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8', 'n7', 'n8']],
     ])('rows held: %s: merged, one request', async (_what, held, order) => {
       const first = request();
       hold(...six);
       const done = fetchIt();
       hold(...held);
-      first.land(all.slice(6));
+      first.land(all.slice(5));
       expect(await done).toBe(true);
-      expect(offsets()).toEqual([6]);
+      expect(offsets()).toEqual([5]);
       expect(ids()).toEqual(order);
     });
 
-    it('the rows go again under the second request: nothing written, no row dropped, no third request', async () => {
+    it('the rows go again under the second request: it is written all the same, and there is no third', async () => {
       const [first, second] = [request(), request()];
       hold(...six, ...failed);
       const done = fetchIt({ replacing: ['opt_msg_q', 'opt_msg_a'] });
       hold(...six.slice(0, 4), ...failed);
-      first.land(all.slice(6));
+      first.land(all.slice(5));
       await asked(2);
+      expect(ids()).toEqual(['m1', 'm2', 'm3', 'm4', 'opt_msg_q', 'opt_msg_a']);
       hold(...failed);
-      second.land(all.slice(4));
-      expect(await done).toBe(false);
-      expect(offsets()).toEqual([6, 4]);
-      expect(ids()).toEqual(['opt_msg_q', 'opt_msg_a']);
+      second.land(all);
+      expect(await done).toBe(true);
+      expect(offsets()).toEqual([5, 0]);
+      expect(ids()).toEqual(all.map((m) => m.message_id));
+    });
+
+    it('because another row stands there by now: the order is the server\'s again', async () => {
+      const [first, second] = [request(), request()];
+      const notice = { message_id: 'n1', role: 'system', content: 'done', turn_number: 3 };
+      hold(...six, { id: 'n1', notice: 'done', turn_number: 3, position: 6 });
+      const done = fetchIt();
+      first.land([...all.slice(6), notice]); // both were asked before the notice was written, and stored after it
+      await asked(2);
+      second.land([...all, notice]);
+      expect(await done).toBe(true);
+      expect(offsets()).toEqual([6, 0]);
+      expect(ids()).toEqual([...all.map((m) => m.message_id), 'n1']);
+      fetchIt();
+      expect(offsets()).toEqual([6, 0, 8]);
     });
 
     it('another opening of the case under the second request joins it: no request of its own', async () => {
@@ -550,13 +553,13 @@ describe('cases-slice', () => {
       hold(...six);
       const done = fetchIt();
       hold();
-      first.land(all.slice(6));
+      first.land(all.slice(5));
       await asked(2);
       useAppStore.getState().handleCaseSelect('case-o');
       const joined = fetchIt();
       second.land(all);
       expect(await Promise.all([done, joined])).toEqual([true, true]);
-      expect(offsets()).toEqual([6, 0]);
+      expect(offsets()).toEqual([5, 0]);
       expect(ids()).toEqual(all.map((m) => m.message_id));
     });
 
@@ -570,7 +573,7 @@ describe('cases-slice', () => {
       hold(...six);
       const done = fetchIt();
       hold();
-      first.land(all.slice(6));
+      first.land(all.slice(5));
       await asked(2);
       happen(second.refuse);
       second.land(all);

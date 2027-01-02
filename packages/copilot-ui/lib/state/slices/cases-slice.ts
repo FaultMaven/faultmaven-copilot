@@ -20,6 +20,7 @@ import { isCommittedMessage } from '../../../lib/utils/memory-manager';
 import { selectCaseTitle } from '../case-title';
 import { messageKind } from '../message-kind';
 import { reconcileOptimisticIds } from '../reconcile-message-ids';
+import { inServerOrder } from '../server-order';
 import { sourcesToShow } from '../turn-sources';
 import type { StoreState } from '../store';
 import { ownedStorage } from '../../owned-storage';
@@ -115,12 +116,12 @@ export interface CasesSlice {
   startNewChat: () => void;
   handleCaseSelect: (caseId: string) => void;
   /**
-   * Read the case's messages past the committed local rows and merge them
-   * (reconcile, dedup, turn floor). `handleCaseSelect` is its usual caller;
+   * Read the case's messages from the last one held on and merge them
+   * (reconcile, dedup, order). `handleCaseSelect` is its usual caller;
    * `reloadCommittedTurn` and `readCaseBack` (an undo) are the others.
    *
    * Resolves `true` once the merge has landed, `false` when it did not (the
-   * fetch failed, the session changed, the case has no backend id yet, its rows went twice).
+   * fetch failed, the session changed, the case has no backend id yet, or is archived by now).
    * `replacing` names local rows the fetched rows stand in for: they are
    * dropped in the same write as the merge, and only if it lands. A call with
    * `replacing` never skips a fetch already in flight (which may have started
@@ -166,7 +167,7 @@ export interface CasesSlice {
 
 export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (set, get) => {
   // Cases with a delta fetch currently in flight — guards against a double-click /
-  // rapid A→B→A firing two fetches for the same case with the same offset (which
+  // rapid A→B→A firing two fetches for the same case from the same place (which
   // would append the same rows twice and PERSIST the duplicates). By session epoch
   // too: a request the former session left out answers nobody, so the next session's
   // opening of the same case sends its own.
@@ -236,7 +237,7 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
   /**
    * The open case was read as archived: its messages are not kept, but for rows the server never
    * took, and it is not the case opened next. It waits for the last opening's writes. A page that an earlier
-   * request brings later is not written onto fewer rows than it was asked from; one asked from the start is written.
+   * request brings later is not written while the case is open and reads archived.
    */
   const forgetArchived = async (caseId: string, epoch: number): Promise<void> => {
     if (opening?.caseId === caseId) await opening.writes;
@@ -411,37 +412,31 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
         return inFlight;
       }
 
-      // Offset is a LOWER-BOUND fetch hint: over-reading is safe, a page past the rows held is not written. It counts
-      // only COMMITTED messages (those that exist on the backend): `!optimistic` is
-      // wrong because a failed turn's AI item is non-optimistic but has NO backend
-      // row, so it would inflate the offset and skip a real message — use
-      // isCommittedMessage (drops optimistic / loading / failed / error).
-      //
-      // When the local copy is the backend PREFIX (the common case), this offset is
-      // exact and we fetch only the tail. When the local copy is a most-recent
-      // SUFFIX (after `sanitizeAndCapForPersistence` bounds a very long conversation),
-      // the count is smaller than the true tail position, so the fetch OVER-reads:
-      // the result is still a superset of the new messages and the merge below
-      // (turn-floor + id dedup) drops the re-read head instead of re-growing it, so
-      // it's correct — but a capped conversation re-downloads its whole tail on each
-      // open. Accepted here because that only bites pathologically long single
-      // conversations. A server-side delta fetch would need an INCLUSIVE `from_turn`
-      // filter (NOT exclusive `after_turn`: a user msg and its agent reply share a
-      // turn_number, so excluding the highest local turn drops a late agent reply)
-      // AND would still keep this id-dedup merge to absorb the inclusive overlap.
-      const committedHeld = () => (get().conversations[caseId] ?? []).filter(isCommittedMessage).length;
-      let offset = committedHeld();
+      // Each row read from the server keeps its place there (`position`, faultmaven#3689). The read starts at the
+      // highest one held and takes that row again, so that the answer shows whether it continues what is held: from 0
+      // when none is held. The user's own answered rows have none until they are read back here. A conversation
+      // stored without its start begins above 0, and nothing before it is asked for.
+      const highest = (get().conversations[caseId] ?? []).reduce((max, row) => Math.max(max, row.position ?? 0), 0);
 
       // Fence the delta-fetch continuation: a logout while the fetch is in flight
       // must not merge the ended session's messages back into a purged store.
       const epoch = getEpoch();
 
-      const ask = (repeated: boolean): Promise<boolean> => getCaseConversation(resolvedCaseId, { offset })
+      const ask = (offset: number): Promise<boolean> => getCaseConversation(resolvedCaseId, { offset })
         .then((data): boolean | Promise<boolean> => {
           if (epoch !== getEpoch()) {
             log.info('Session changed during delta fetch — discarding conversation delta', { caseId });
             return false;
           }
+          const held = get().conversations[caseId] ?? [];
+          // Read as archived meanwhile: its messages are not kept (`forgetArchived`).
+          if (get().activeCase?.case_id === caseId && get().activeCase?.archive) return false;
+          // It continues what is held only from the very row that it was asked from. Else that row went under the
+          // request (`forgetArchived`, the hydrate of a second mount), or the server has another one in front of it
+          // by now (it orders by time, and a question has the time it was asked at): all of it is read, once.
+          const first = data.messages?.[0]?.message_id;
+          if (offset > 0 && !held.some((row) => row.position === offset && row.id === first)) return ask(0);
+
           // Every retained row populates exactly one content slot, chosen by
           // `messageKind`: `question`, `response`, or `notice`. No row is
           // dropped for its ROLE.
@@ -466,36 +461,17 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
           // `min_length=1`, which admits a whitespace-only message, so this is
           // reachable rather than theoretical.
           //
-          // Known cost, accepted deliberately — do not "fix" it by adding a
-          // compensating counter without reading this: `offset` is a count of
-          // local rows used as an INDEX into the backend list, so skipping one
-          // leaves that case's offset permanently one short. Later opens
-          // re-read the tail, and the id-dedup that would normally absorb an
-          // over-read cannot see locally-submitted turns —
-          // `useMessageSubmission` mints `opt_msg_*` ids and `TurnResponse`
-          // carries no message ids for the client to adopt — so a re-read turn
-          // can append as a duplicate. The blast radius is one case, only if it
-          // holds a blank row, and it clears on the next
-          // CONVERSATION_CACHE_VERSION bump. Since #213 the consequence is
-          // milder still: a re-read locally-submitted turn is reconciled to its
-          // backend id rather than appended twice, so the skew costs a repeated
-          // fetch of the tail but no longer corrupts the conversation.
-          //
-          // A parallel skipped-row counter was considered
-          // and rejected — it double-counts on the capped-conversation
-          // over-read, turning a duplicate into a SKIPPED real message, which is
-          // the worse direction.
+          // Its position is counted all the same, so the rows after it keep theirs.
           //
           // `turn_number` is carried on a notice even though it is never shown
-          // (see ChatWindow): the turn-floor guard below needs it to place the
-          // row against a bounded local suffix. What is suppressed is the CLAIM
-          // that the notice belongs to that turn, not the ordering fact.
-          const incoming: OptimisticConversationItem[] = (data.messages ?? [])
-            .filter((msg) => (msg.content ?? '').trim() !== '')
-            .map((msg) => {
+          // (see ChatWindow): what is suppressed is the CLAIM that the notice
+          // belongs to that turn.
+          const incoming = (data.messages ?? [])
+            .map((msg, index): OptimisticConversationItem => {
               const kind = messageKind(msg.role);
               return {
                 id: msg.message_id,
+                position: offset + index,
                 timestamp: msg.created_at,
                 turn_number: msg.turn_number,
                 // The label (#251). Carried per row rather than derived here:
@@ -515,101 +491,50 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
                 // it arrived (contract 11.2.0) — the rule the live turn used.
                 sources: kind === 'assistant' ? sourcesToShow(msg.sources) : undefined
               };
+            })
+            .filter((row) => (row.question ?? row.response ?? row.notice ?? '').trim() !== '');
+          const positions = new Map(incoming.map((row) => [row.id, row.position]));
+
+          // The rows the fetched ones stand in for go in this same write.
+          const stored = drop.size > 0 ? held.filter((row) => !drop.has(row.id)) : held;
+          // Give locally-minted turns their backend identity BEFORE dedup
+          // (#213). `useMessageSubmission` mints `opt_msg_*` ids and
+          // `TurnResponse` carries none to adopt, so without this a re-read
+          // of a turn the client submitted matches nothing by id and
+          // appends a second copy. Matching on turn AND slot is what keeps
+          // a notice — which shares a turn with the exchange it landed
+          // during, but never its slot — from being swallowed here.
+          const { rows, adopted } = reconcileOptimisticIds(stored, incoming);
+          // A row held already, or given its identity just now, stands where this answer has it.
+          const existing = rows.map((row) => {
+            const position = positions.get(row.id) ?? row.position;
+            return position === row.position ? row : { ...row, position };
+          });
+          const existingIds = new Set(existing.map((row) => row.id));
+          const fresh = incoming.filter((row) => !existingIds.has(row.id));
+          const merged = options.undone
+            ? [...inServerOrder(existing.filter(isCommittedMessage), fresh), ...existing.filter((row) => !isCommittedMessage(row))]
+            : inServerOrder(existing, fresh);
+
+          // An ordinary opening brings the last row held and nothing else: no change, and none to save.
+          if (merged.length !== held.length || merged.some((row, index) => row !== held[index])) {
+            set((state) => ({ conversations: { ...state.conversations, [caseId]: merged } }));
+            log.info('Conversation delta applied', {
+              caseId,
+              // Counted after the dedup: what was actually added.
+              added: fresh.length,
+              // Rows that adopted a backend id instead of being appended as a
+              // duplicate. Logged because it is the only outward sign the
+              // reconciliation ran (#213).
+              reconciled: adopted.size,
+              offset
             });
-          if (incoming.length > 0 || drop.size > 0 || options.undone || committedHeld() < offset) {
-            let appended = 0;
-            let reconciledCount = 0;
-            let continues = true;
-            set((state) => {
-              const held = state.conversations[caseId] || [];
-              // Rows the offset counted can go under the request (`forgetArchived`, the hydrate of a second mount).
-              // Written onto fewer, the page is a tail whose head the turn floor below keeps out for good.
-              continues = held.filter(isCommittedMessage).length >= offset;
-              if (!continues) return state;
-              // The rows the fetched ones stand in for go in this same write.
-              const stored = drop.size > 0 ? held.filter((row) => !drop.has(row.id)) : held;
-              const dropped = stored.length !== held.length;
-
-              // Give locally-minted turns their backend identity BEFORE dedup
-              // (#213). `useMessageSubmission` mints `opt_msg_*` ids and
-              // `TurnResponse` carries none to adopt, so without this a re-read
-              // of a turn the client submitted matches nothing by id and
-              // appends a second copy. Matching on turn AND slot is what keeps
-              // a notice — which shares a turn with the exchange it landed
-              // during, but never its slot — from being swallowed here.
-              const { rows: existing, adopted } = reconcileOptimisticIds(stored, incoming);
-              const existingIds = new Set(existing.map((m) => m.id));
-
-              // Turn floor: the lowest turn_number we still hold locally. When a very
-              // long conversation has been bounded to a most-recent suffix (see
-              // `sanitizeAndCapForPersistence`), the delta fetch over-reads and hands
-              // us messages BELOW this floor — the trimmed head. Dropping them here is
-              // what keeps a bounded conversation from re-growing on every case open.
-              // With no committed local messages yet (0), the floor lets everything
-              // through (a cold hydrate). The cap keeps whole turns, so the floor turn
-              // is fully present locally and its messages fall out via id dedup — no
-              // half-turn is ever re-read out of order.
-              const committedTurns = existing
-                .filter(isCommittedMessage)
-                .map((m) => m.turn_number)
-                .filter((t): t is number => typeof t === 'number');
-              const minLocalTurn = committedTurns.length ? Math.min(...committedTurns) : 0;
-
-              // Append only messages that are (a) not already present (id dedup, vs
-              // offset drift / races), (b) not just adopted onto a local row by
-              // the reconciliation above, and (c) not below the retained-turn
-              // floor.
-              const fresh = incoming.filter(
-                (m) =>
-                  !existingIds.has(m.id) &&
-                  !adopted.has(m.id) &&
-                  (typeof m.turn_number !== 'number' || m.turn_number >= minLocalTurn)
-              );
-              // `existing !== stored` means a row adopted a backend id, which is
-              // a state change even when nothing new is appended — returning
-              // `state` here would discard it.
-              if (fresh.length === 0 && existing === stored && !dropped && !options.undone) return state;
-              appended = fresh.length;
-              reconciledCount = adopted.size;
-
-              let splitAt = existing.length;
-              for (let i = existing.length - 1; i >= 0; i--) {
-                if (existing[i].optimistic) {
-                  splitAt = i;
-                } else {
-                  break;
-                }
-              }
-              const committed = options.undone ? existing.filter(isCommittedMessage) : existing.slice(0, splitAt);
-              const last = options.undone ? existing.filter((m) => !isCommittedMessage(m)) : existing.slice(splitAt);
-              return {
-                conversations: {
-                  ...state.conversations,
-                  [caseId]: [...committed, ...fresh, ...last]
-                }
-              };
-            });
-            if (!continues) { offset = committedHeld(); return !repeated && ask(true); }
-            // `appended` is the post-dedup count actually merged; the raw
-            // fetch size would over-report on the capped-conversation
-            // over-read, where everything is dropped by the merge.
-            if (appended > 0 || reconciledCount > 0) {
-              log.info('Conversation delta applied', {
-                caseId,
-                added: appended,
-                // Rows that adopted a backend id instead of being appended as a
-                // duplicate. Logged because it is the only outward sign the
-                // reconciliation ran (#213).
-                reconciled: reconciledCount,
-                offset
-              });
-            }
           }
           return true;
         });
-      const fetched = ask(false)
+      const fetched = ask(highest)
         .catch((err): boolean => {
-          log.error('Failed to fetch conversation delta', { caseId, offset, err });
+          log.error('Failed to fetch conversation delta', { caseId, offset: highest, err });
           if (epoch === getEpoch() && ErrorClassifier.classify(err) instanceof CaseArchivedError) {
             void get().caseRefusedAsArchived(caseId, { read: false });
             // Its opening's row read live, so one of the two is old: the row is read again, once per opening.
@@ -634,7 +559,7 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
       // and must not stay beside the backend copy the fetch appends: the turn
       // committed, so the case's own rows are the turn. It is dropped in the
       // merge's own write, so a failed read leaves the user's message where it
-      // was. Neither row was committed locally, so the offset does not move.
+      // was. Neither row has a position, so the read starts where it would.
       return get().fetchConversationDelta(caseId, { replacing: rowIds });
     },
 

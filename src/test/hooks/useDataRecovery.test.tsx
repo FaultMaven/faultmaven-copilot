@@ -174,9 +174,8 @@ describe('useDataRecovery — conversation cache schema gate', () => {
   };
 
   it('discards a cache written before system rows were admitted (#209)', async () => {
-    // The delta fetch offsets by the local committed count, so a cache short by
-    // the `role: "system"` rows an older build dropped has an offset pointing
-    // PAST them — they can never be re-requested, and the user with the stuck
+    // The delta fetch reads from the last row held, so the `role: "system"` rows
+    // an older build dropped before it can never be re-requested, and the user with the stuck
     // runbook conversion is exactly the one whose case is still cached.
     hydrateWith({
       conversationTitles: { 'case-42': 'Prod outage' },

@@ -201,13 +201,8 @@ took last; a live one leaves a failed turn in its place). Ask
 `openCaseArchived`, not the row. Whichever read of the open case's row first says
 `archive` (`readCaseBack`) also drops its kept messages, but for rows the server
 never took, and the last-open pointer, unless it is the open case and reads live
-by then. A fetched page is written only onto at least as many committed rows as
-its offset counted; otherwise it is asked for once more from the rows now held
-(`fetchConversationDelta`). So what removes rows under a pending request
-(`forgetArchived`, the hydrate of a second mount) no longer leaves a tail without
-its head, unless a turn of the user's own is answered before the page lands: the
-turn floor still takes that turn for the edge of a cut conversation
-(faultmaven#3689). Nothing about being archived is stored,
+by then. A fetched page that lands while the open case's row says `archive` is not
+written. Nothing about being archived is stored,
 so after an undo it opens as live. What no turn carried is listed as "Not sent" (`UnsentList`): the
 composer's text, paste, page and file, and what the failed operations carried.
 So both turn hooks fail the operation of a turn refused this way and do not
@@ -380,14 +375,10 @@ Invariants when touching the mapper:
 
 1. **No committed row may render nothing.** `notice` gives every role a slot,
    and a blank-content filter skips empty/whitespace rows (reachable:
-   `QueryRequest.query` is `min_length=1`). Accepted cost: `offset` is a local
-   row count used as an index into the backend list, so skipping a row leaves
-   that case's offset one short and later opens re-read the tail. Since #213
-   the re-read reconciles instead of duplicating. Do not add a compensating
-   skipped-row counter — it double-counts on the capped-conversation over-read
-   and skips a *real* message.
-2. **A notice carries `turn_number` but never displays it.** The merge's
-   turn-floor guard needs it; the claim is suppressed in `ChatWindow`
+   `QueryRequest.query` is `min_length=1`). Positions are counted before it, so
+   the rows after a skipped one keep theirs.
+2. **A notice carries `turn_number` but never displays it.** The claim is
+   suppressed in `ChatWindow`
    (`formatTimestampWithTurn` is called without the turn).
 3. **Two turn counters, not interchangeable** (#251, contract 3.5.0).
    `turn_number` / `current_turn` is the MESSAGE clock and advances on asides;
@@ -407,10 +398,26 @@ Invariants when touching the mapper:
    Adopting `TurnResponse.investigation_turn` onto a submitted row is gated on
    `serverSuppliesInvestigationTurn`.
 
+**Where a row stands** (faultmaven#3689). A row read from the server keeps its
+index there as `position`, in the store and in storage; a committed row without
+one is an answered turn of the user's own that was not read back yet, whatever
+its id. Never infer either from how many rows are held or from their turn
+numbers: a turn answered before a page lands is held without what precedes it.
+`fetchConversationDelta` reads from the highest position held, that row
+included, so after an own turn the next opening reads the turn back, and the
+text of the question is then the server's. An answer whose first row is not held
+at that position is not written: rows went under the request (`forgetArchived`,
+the hydrate of a second mount), or the server has a row in front (it orders by
+time, and a question has the time it was asked at). The conversation is then
+read once from 0, which is always written. `inServerOrder`
+(`lib/state/server-order.ts`) is the one order, for the merge and for a turn's
+reply: positions ascending, own answered turns not read back, what is on its way;
+any other row the server never took stays behind the committed row before it.
+
 **Message-id reconciliation** (`lib/state/reconcile-message-ids.ts`, #213): an
 incoming backend row matching a local committed row still carrying an `opt_` id
 on **turn number AND slot** adopts that row's identity instead of appending a
-duplicate; an ambiguous `(turn, slot)` is refused. **Slot matching is
+duplicate; a `(turn, slot)` with two candidates on either side is refused. **Slot matching is
 load-bearing** — a notice shares a turn with the exchange it landed during but
 never its slot. A committed turn takes the backend `turn_number` for the
 **user** row too, not a `highestTurn + 1` prediction.
@@ -457,10 +464,10 @@ The active-case pointer is set when a turn is SENT, never when it lands.
 persisted `conversations` map and `useDataRecovery` discards a mismatch
 (lossless: committed messages live on the backend; titles, pins and id-mappings
 untouched). **Bump it whenever a change alters which backend rows reach the
-store, or which fields a row read from the backend carries** — the offset rule
-above makes rows dropped by an older build unreachable for the life of that
-cache, and the delta fetch never re-reads a cached row for a new field (v4
-`investigation_turn`, v5 `sources`).
+store, or which fields a row read from the backend carries** — the delta fetch
+reads from the last row held, so it goes back neither for a row that an older
+build dropped nor for a new field (v4 `investigation_turn`, v5 `sources`, v6
+`position`).
 
 **A copy merged while the turn was in flight** (faultmaven#1888). The
 reconciliation skips in-flight rows, so a delta fetch during a keyed turn's wait
@@ -498,10 +505,9 @@ The store persists via a debounced subscribe. Two rules:
    JSON; `pendingOpsManager` is the in-session source of truth.
 
 Growth is bounded by capping the number of conversations and the messages within
-each to recent turns. That is safe because `handleCaseSelect` treats the local
-committed count as a lower-bound fetch hint (a suffix over-reads harmlessly) and
-merges with a **turn-floor + message_id** guard; `capConversationToRecentTurns`
-snaps the cut to a turn boundary.
+each to recent turns. That is safe because the rows that are kept keep their
+`position`: the delta fetch reads from the last one, and what was cut is not
+asked for. `capConversationToRecentTurns` snaps the cut to a turn boundary.
 
 ## Case titles
 

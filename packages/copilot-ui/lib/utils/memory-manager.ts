@@ -79,12 +79,10 @@ export class MemoryManager {
    * host storage and guarantees a reload never rehydrates a stuck
    * spinner or a to-be-duplicated optimistic turn.
    *
-   * Capping a single conversation to a most-recent SUFFIX is now safe because the
-   * delta fetch on case open (`cases-slice.handleCaseSelect`) no longer assumes the
-   * local copy is the backend PREFIX: it treats the committed-message count as a
-   * lower-bound fetch hint and merges the result with a turn-floor + message_id
-   * guard, so the trimmed head is dropped rather than re-appended as duplicates.
-   * The cap keeps whole turns so that guard's floor turn is fully present locally.
+   * Capping a single conversation to a most-recent SUFFIX is safe because each row
+   * keeps its `position` in the backend's conversation: the delta fetch on case open
+   * (`fetchConversationDelta`) reads from the last one held, so the trimmed head is
+   * neither asked for nor taken for missing.
    */
   sanitizeAndCapForPersistence(
     conversations: Record<string, OptimisticConversationItem[]>,
@@ -102,8 +100,8 @@ export class MemoryManager {
       }
     }
 
-    // 3. Cap the number of conversations. Dropping a whole old case is offset-safe:
-    //    reopening it delta-fetches from offset 0 (empty local) — no duplication.
+    // 3. Cap the number of conversations. Dropping a whole old case is safe:
+    //    with nothing held, reopening it reads it from the start.
     //    No optimistic/failed items survive step 1, so only the active case needs
     //    protecting beyond the most-recent set.
     return this.cleanupConversations(committed, activeCaseId, new Set());
@@ -116,11 +114,7 @@ export class MemoryManager {
    *
    * The cut is snapped FORWARD to a turn boundary: the oldest kept message is the
    * first message of its turn, never a mid-turn agent reply orphaned from its
-   * question. This matters for correctness, not just cosmetics — the delta-fetch
-   * merge drops re-read messages at or below the retained-turn floor, so if the
-   * floor turn were only half-present locally the missing half would be re-fetched
-   * and appended out of order. Keeping whole turns means the floor turn is fully
-   * present and falls out via id dedup.
+   * question, which nothing would fetch again.
    *
    * `turn_number` is expected on committed (backend-sourced) messages; if it is
    * missing we fall back to a plain suffix slice rather than risk an empty result.

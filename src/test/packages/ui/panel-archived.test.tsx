@@ -65,13 +65,13 @@ const contentReads = () => requests(`${CASE_PATH}/messages`).length + requests(`
 /** Archived on the server from now on: every write and every read of the content is refused. */
 const archiveIt = () => { row = { ...LIVE_ROW, archive: ARCHIVE }; };
 
-function serve(path: string, method: string) {
+function serve(path: string, method: string, from = 0) {
   const instead = answers[`${method} ${path}`]?.();
   if (instead) return instead;
   if (path === '/api/v1/cases' && method === 'GET') return wire(200, { cases: row.archive ? [] : [row] });
   if (path === CASE_PATH && method === 'GET') return wire(200, row);
   if (row.archive) return archivedRefusal();
-  if (path === `${CASE_PATH}/messages`) return wire(200, { messages: MESSAGES, total_count: 2 });
+  if (path === `${CASE_PATH}/messages`) return wire(200, { messages: MESSAGES.slice(from), total_count: 2 });
   if (path === `${CASE_PATH}/ui`) return wire(200, { case_id: CASE, state: row.state, title: 'Disk pressure', current_turn: 1 });
   if (refusal) return refusal;
   if (path === `${CASE_PATH}/turns`) {
@@ -100,7 +100,7 @@ beforeEach(async () => {
     const path = new URL(url).pathname;
     if (path === '/api/v1/sessions') return wire(200, { session_id: 's1', user_id: 'stub-user', client_id: 'k1', status: 'active' });
     if (path === CASE_PATH) await rowHeld;
-    if (path.startsWith('/api/v1/cases')) return serve(path, init.method ?? 'GET');
+    if (path.startsWith('/api/v1/cases')) return serve(path, init.method ?? 'GET', Number(new URL(url).searchParams.get('offset') ?? 0));
     throw new Error(`unrouted ${url}`);
   });
   queryClient.clear();
@@ -123,7 +123,7 @@ async function mount(options: { initialCase?: InitialCase; readOnly?: boolean; s
     Object.assign(caches.data, {
       [POINTER]: CASE,
       [CONVERSATION_CACHE_VERSION_KEY]: CONVERSATION_CACHE_VERSION,
-      conversations: { [CASE]: [{ id: 'm1', question: 'why is the disk full?', timestamp: '2026-09-01T08:00:00Z', turn_number: 1 }] },
+      conversations: { [CASE]: [{ id: 'm1', question: 'why is the disk full?', timestamp: '2026-09-01T08:00:00Z', turn_number: 1, position: 0 }] },
     });
   }
   const view = render(<CopilotPanel host={caches.host} initialCase={options.initialCase} readOnly={options.readOnly} onCaseChanged={onCaseChanged} />);
@@ -240,6 +240,22 @@ describe('a case opened and read as archived', () => {
     await settle();
     expect(screen.queryByText('The log volume grew.')).toBeNull();
     expect(useAppStore.getState().conversations).toEqual({});
+  });
+
+  it('found archived by its header, and opened again before its row and its messages arrive: they do not show under the notice', async () => {
+    archiveIt();
+    const [first, read] = [gate(), gate()];
+    rowHeld = read.held;
+    hold('GET', '/messages', first.held);
+    answers[`GET ${CASE_PATH}/messages`] = () => wire(200, { messages: MESSAGES, total_count: 2 });
+    await openIt();
+    await reopen();
+    await read.open();
+    expect(screen.getByText(NOTICE)).toBeInTheDocument();
+    await first.open();
+    expect(screen.queryByText('The log volume grew.')).toBeNull();
+    expect(useAppStore.getState().conversations).toEqual({});
+    expect(requests(`${CASE_PATH}/messages`)).toHaveLength(1);
   });
 
   it('after an undo the next open is a live case, messages and all', async () => {
@@ -888,8 +904,8 @@ describe('an undo while the first opening\'s messages are on their way', () => {
     Object.assign(caches.data, {
       [POINTER]: CASE,
       [CONVERSATION_CACHE_VERSION_KEY]: CONVERSATION_CACHE_VERSION,
-      conversations: { [CASE]: ALL.slice(0, 6).map((m) => ({
-        id: m.message_id, [m.role === 'user' ? 'question' : 'response']: m.content, timestamp: m.created_at, turn_number: m.turn_number })) },
+      conversations: { [CASE]: ALL.slice(0, 6).map((m, position) => ({
+        id: m.message_id, [m.role === 'user' ? 'question' : 'response']: m.content, timestamp: m.created_at, turn_number: m.turn_number, position })) },
     });
     await mount();
     expect(screen.getByText(NOTICE)).toBeInTheDocument();
@@ -963,8 +979,8 @@ describe('a page that no longer continues what is held', () => {
       created_at: `2026-09-01T08:0${id.at(-1)}:00Z`, turn_number: Math.floor(i / 2) + 1,
     }));
   };
-  const kept = (id: string) => transcripts[id].map((m) => ({
-    id: m.message_id, [m.role === 'user' ? 'question' : 'response']: m.content, timestamp: m.created_at, turn_number: m.turn_number }));
+  const kept = (id: string) => transcripts[id].map((m, position) => ({
+    id: m.message_id, [m.role === 'user' ? 'question' : 'response']: m.content, timestamp: m.created_at, turn_number: m.turn_number, position }));
   const store = (ids: string[]) => Object.assign(caches.data, {
     [CONVERSATION_CACHE_VERSION_KEY]: CONVERSATION_CACHE_VERSION, conversations: Object.fromEntries(ids.map((id) => [id, kept(id)])) });
   /** The numbers of the case's lines on the page, in order. */
@@ -1028,7 +1044,7 @@ describe('a page that no longer continues what is held', () => {
       row = { ...LIVE_ROW };
       await open(CASE);
       await land();
-      expect(asked.slice(0, 2)).toEqual([`${CASE} from 6`, `${CASE} from 0`]);
+      expect(asked.slice(0, 2)).toEqual([`${CASE} from 5`, `${CASE} from 0`]);
       await staysWhole();
     });
 
@@ -1044,7 +1060,7 @@ describe('a page that no longer continues what is held', () => {
       await late.open();
       expect(useAppStore.getState().conversations[CASE]).toBeUndefined();
       await land();
-      expect(useAppStore.getState().conversations[CASE]).toHaveLength(8);
+      expect(useAppStore.getState().conversations[CASE]).toBeUndefined(); // not written under the notice
       await open(CASE); // the late row's notice goes with the next opening
       await staysWhole();
     });
@@ -1087,11 +1103,11 @@ describe('a page that no longer continues what is held', () => {
 
     const more = () => { caps.maxOldConversations = 1; }; // and the open one
     it.each([
-      ['more cases than are stored', more, 6, 1, [6, 0]],
-      ['the same, and two messages have come in', more, 8, 1, [6, 0]],
-      ['left before its first read was stored, which waits a second', () => debouncedPersist.cancel(), 8, 1, [6, 0]],
-      ['longer than what is stored of one', () => { caps.maxMessagesPerConversation = 4; }, 8, 3, [6, 4]],
-      ['a stored copy that is not behind: one request, as ever', () => {}, 8, 1, [6]],
+      ['more cases than are stored', more, 6, 1, [5, 0]],
+      ['the same, and two messages have come in', more, 8, 1, [5, 0]],
+      ['left before its first read was stored, which waits a second', () => debouncedPersist.cancel(), 8, 1, [5, 0]],
+      ['longer than what is stored of one', () => { caps.maxMessagesPerConversation = 4; }, 8, 3, [5]],
+      ['a stored copy that is not behind: one request, as ever', () => {}, 8, 1, [5]],
     ])('%s: all there at once, and at every later opening', async (_how, behind, now, from, offsets) => {
       for (const id of [CASE, OTHER, 'case-3']) grow(id, 6);
       if (behind === more) store([CASE, OTHER]);

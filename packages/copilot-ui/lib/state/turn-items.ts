@@ -5,6 +5,7 @@ import type { OptimisticConversationItem } from '../optimistic';
 import { isCommittedMessage } from '../utils/memory-manager';
 import { isOptimisticId } from '../utils/data-integrity';
 import { slotOf } from './reconcile-message-ids';
+import { inServerOrder } from './server-order';
 import { investigationTurnFor, serverSuppliesInvestigationTurn } from './turn-label';
 import { rowsBefore, sourcesToShow } from './turn-sources';
 
@@ -32,7 +33,7 @@ export interface ApplyTurnOptions {
 /**
  * Commit a successful turn: the conversation `rows` with the two optimistic
  * rows `ids` names replaced by what `response` says. Every other row is
- * returned as it is.
+ * returned as it is, and all of them in the one order (`inServerOrder`).
  *
  * The ONE mapping from `TurnResponse` to stored rows, for both turn paths
  * (`useMessageSubmission`, `useDataUpload`). Each used to write its own, behind
@@ -58,7 +59,7 @@ export function applyTurnResponse(
     : allRows.filter((row) => ![...copies.values()].includes(row));
   const adopt = (slot: 'question' | 'response', fallback: Partial<OptimisticConversationItem>) => {
     const copy = copies.get(slot);
-    return copy ? { id: copy.id, originalId: copy.id, [slot]: copy[slot] } : fallback;
+    return copy ? { id: copy.id, originalId: copy.id, position: copy.position, [slot]: copy[slot] } : fallback;
   };
 
   // `TurnResponse.investigation_turn` shipped in contract 2.7.0 and the per-row
@@ -79,7 +80,7 @@ export function applyTurnResponse(
     : null;
   const processed = response.attachments_processed ?? [];
 
-  return rows.map((item): OptimisticConversationItem => {
+  return inServerOrder(rows.map((item): OptimisticConversationItem => {
     if (item.id === ids.user) {
       return {
         ...item,
@@ -119,7 +120,7 @@ export function applyTurnResponse(
       };
     }
     return item;
-  });
+  }));
 }
 
 /**

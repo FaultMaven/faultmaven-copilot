@@ -101,11 +101,10 @@ export function useDataRecovery(
         ])) as StoredRecoveryState;
 
         // Discard conversations written by a build whose mapper admitted a
-        // different set of backend rows. The delta fetch offsets by the local
-        // committed count, so a cache that is short by the rows an older build
-        // dropped (pre-v2: every `role: "system"` notice) has an offset pointing
-        // PAST them — they are unreachable for the life of that cache. Starting
-        // the case at offset 0 re-reads the whole list in backend order instead.
+        // different set of backend rows, or stored them without what this one
+        // needs (`CONVERSATION_CACHE_VERSION`). The delta fetch reads from the
+        // last row held, so what is missing before it would stay missing.
+        // With nothing held the whole list is read, in backend order.
         // Cheap and lossless: committed messages all live on the backend, and
         // titles / pins / id-mappings are untouched.
         const cachedVersion = stored[CONVERSATION_CACHE_VERSION_KEY];
