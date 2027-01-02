@@ -55,6 +55,7 @@ import { useDataRecovery } from "./hooks/useDataRecovery";
 import { usePendingOperations } from "./hooks/usePendingOperations";
 import { useMessageSubmission } from "./hooks/useMessageSubmission";
 import { useDataUpload } from "./hooks/useDataUpload";
+import { HostSaysArchived } from "./hooks/useOpenCaseArchived";
 
 /**
  * What the panel should be showing when it appears.
@@ -158,6 +159,10 @@ export interface CopilotPanelProps {
    * read-only; neither is re-decided here.
    */
   readOnly?: boolean;
+  /** The host's word that the case of `initialCase` is archived: shown so while it is open, whatever the panel's own reads say. Each change has it read once. */
+  archived?: boolean;
+  /** "Open the record" calls this and nothing else; without it, `navigation.dashboard` and then `onCaseChanged`. */
+  onOpenRecord?: (caseId: string) => void;
 }
 
 /**
@@ -174,6 +179,8 @@ export default function CopilotPanel({
   chrome = 'full',
   onCaseChanged,
   readOnly: hostReadOnly,
+  archived,
+  onOpenRecord,
 }: CopilotPanelProps) {
   const { recorded, retry } = useSignedInUser(host.session);
   if (retry) {
@@ -210,6 +217,8 @@ export default function CopilotPanel({
             chrome={chrome}
             onCaseChanged={onCaseChanged}
             hostReadOnly={hostReadOnly === true}
+            saidArchived={archived === true}
+            onOpenRecord={onOpenRecord}
           />
         </ErrorHandlerProvider>
       </HostAdapterProvider>
@@ -270,12 +279,16 @@ function CopilotPanelContent({
   chrome,
   onCaseChanged,
   hostReadOnly,
+  saidArchived,
+  onOpenRecord,
 }: {
   session: WiredHost['session'];
   initialCase?: InitialCase;
   chrome: PanelChrome;
   onCaseChanged?: (caseId: string) => void;
   hostReadOnly: boolean;
+  saidArchived: boolean;
+  onOpenRecord?: (caseId: string) => void;
 }) {
   const { navigation } = useHost();
 
@@ -284,6 +297,8 @@ function CopilotPanelContent({
   // the turn hooks' callbacks.
   const onCaseChangedRef = useRef(onCaseChanged);
   onCaseChangedRef.current = onCaseChanged;
+  const onOpenRecordRef = useRef(onOpenRecord);
+  onOpenRecordRef.current = onOpenRecord;
   const notifyHostCaseChanged = useCallback(
     (caseId: string) => notifyCaseChanged(onCaseChangedRef.current, caseId),
     [],
@@ -375,7 +390,22 @@ function CopilotPanelContent({
     return state.activeCaseId ? state.deletingCaseIds[realCaseId(state.activeCaseId)] === true : false;
   });
   // Known by a refusal alone (no `archive`), there is no date to say.
-  const archived = useAppStore(openCaseArchived);
+  const knownArchived = useAppStore(openCaseArchived);
+  // The host's word stands beside it and is not stored: a row that reads live clears what is.
+  const hostCaseId = initialCase?.kind === 'existing' ? initialCase.caseId : null;
+  const hostArchived = saidArchived && hostCaseId !== null && activeCaseId !== null && realCaseId(activeCaseId) === hostCaseId;
+  const archived = knownArchived || hostArchived;
+  // At the mount, its opening reads the row.
+  const wasSaidArchived = useRef(saidArchived);
+  useEffect(() => {
+    if (wasSaidArchived.current === saidArchived) return;
+    wasSaidArchived.current = saidArchived;
+    if (hostCaseId) void useAppStore.getState().readCaseBack(hostCaseId);
+  }, [saidArchived, hostCaseId]);
+  // What its failed turns carried is listed, so age does not remove it: also after a row that reads live (`activeCase`).
+  useEffect(() => {
+    if (hostArchived) pendingOpsManager.setCaseArchived(hostCaseId, true);
+  }, [hostArchived, hostCaseId, activeCase]);
   // Of an archived case, a failed turn's toast would still say to try again.
   const pastRetry = ({ context, recovery }: UserFacingError): boolean =>
     archived && recovery.includes('retry') && (!context || context.caseId === realCaseId(activeCaseId ?? ''));
@@ -395,6 +425,7 @@ function CopilotPanelContent({
   const openRecord = () => {
     if (!activeCaseId) return;
     const id = realCaseId(activeCaseId);
+    if (onOpenRecordRef.current) return onOpenRecordRef.current(id);
     void navigation.dashboard(`/cases/${id}`);
     notifyHostCaseChanged(id);
   };
@@ -677,6 +708,7 @@ function CopilotPanelContent({
             }
             onError={(error) => log.error('Content area boundary caught error', { error })}
           >
+            <HostSaysArchived.Provider value={hostArchived}>
             <ContentArea
               readOnly={readOnly}
               readOnlyNotice={readOnlyNotice}
@@ -699,6 +731,7 @@ function CopilotPanelContent({
               getErrorMessageForOperation={getErrorMessageForOperation}
               setActiveCase={setActiveCaseObj}
             />
+            </HostSaysArchived.Provider>
           </ErrorBoundary>
         </div>
       </div>

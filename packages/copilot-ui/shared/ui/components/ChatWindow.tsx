@@ -26,7 +26,8 @@ import { createLogger } from "../../../lib/utils/logger";
 import { ErrorClassifier } from "../../../lib/errors/classifier";
 import { CaseArchivedError } from "../../../lib/errors/types";
 import { useAppStore } from "../../../lib/state/store";
-import { CASE_TITLE_PENDING, openCaseArchived } from "../../../lib/state/slices/cases-slice";
+import { CASE_TITLE_PENDING } from "../../../lib/state/slices/cases-slice";
+import { useOpenCaseArchived } from "../hooks/useOpenCaseArchived";
 import { CASE_ARCHIVED_TEXT } from "../../../lib/cases/archive";
 import { displayedTurn, investigationTurnFor } from "../../../lib/state/turn-label";
 import type { CaseUIResponse, UserCase } from "../../../types/case";
@@ -93,7 +94,7 @@ const ChatWindowComponent = function ChatWindow({
   const queryClient = useQueryClient();
   // Its content is in its record: nothing here asks for it or shows what was
   // cached. A first open asks before the row says so; that refusal is no error.
-  const refusedArchived = useAppStore(openCaseArchived);
+  const refusedArchived = useOpenCaseArchived();
   const archived = Boolean(activeCase?.archive) || refusedArchived;
   const caseUIQuery = useQuery<CaseUIResponse>({
     queryKey: ['caseUI', activeCase?.case_id, sessionId],

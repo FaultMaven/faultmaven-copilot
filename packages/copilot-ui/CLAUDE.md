@@ -228,7 +228,16 @@ composer's text, paste, page and file, and what the failed operations carried.
 So both turn hooks fail the operation of a turn refused this way and do not
 remove it; the manager drops no failed operation of a case it knows to be
 archived by age (`setCaseArchived`, set by a refusal and by each row read). The host is NOT told (its page
-would replace the panel), only "Open the record" tells it. 503
+would replace the panel), only "Open the record" tells it: through `onOpenRecord` alone
+where the host passes it, else by going to the case's page and `onCaseChanged`.
+The host's own word (`archived`, about the case of `initialCase`) shows that case the same
+way while it is open. It is derived in the render and stored nowhere, so neither a row that
+reads live nor a failed read takes it back; each change of it reads the row once. In a
+component ask `useOpenCaseArchived`. When what had focus there goes, as the composer
+gives way to a read-only notice for the same case, the notice to the composer, or one notice to
+another, what stands there now takes focus: the notice, or the message box with the cursor at its
+end (`InputArea`, `ChatInterface.tsx`). Focus on what stays, or anywhere else, is not moved: so the
+textpad takes it as it is opened, not as it comes back with the composer. 503
 `CASE_ARCHIVE_IN_PROGRESS` → `CaseArchiveInProgressError`: nothing ran, never
 sent again by itself, the Retry sends the same key. The sentences and the rule
 "due" are `lib/cases/archive.ts`; `archives_at` moves with a turn, so
@@ -258,7 +267,7 @@ case back.
 classifier; on `CaseNotFoundError` it closes the case if it is still the open
 one (`namesCase`: by id, or an optimistic pointer the mapping resolves to it) (no case open, `hasUnsavedNewChat` false, the persisted pointer removed),
 raises `goneCaseNotice`, and reloads the sidebar through `reloadDrivenCaseList`
-whichever case is open. `CopilotPanel` turns the notice into the toast ("Case
+whichever case is open. A labelled 404 also has what is stored of the case forgotten (see Persistence). `CopilotPanel` turns the notice into the toast ("Case
 Not Found" / "This case no longer exists." / "It may have been deleted in another
 window or on another device.") and tells the host through `onCaseChanged`; the
 Dashboard's re-read meets the same 404 and shows its not-found view. Copy ruled
@@ -548,6 +557,24 @@ The keys older builds used are never read, and are removed after the hydrate. Tw
    stuck spinner or a turn that would duplicate on delta fetch.
 2. **`pendingOperations` is never persisted** — its closures cannot survive
    JSON; `pendingOpsManager` is the in-session source of truth.
+
+**A case that is deleted, or found gone, is forgotten** (`forgetStoredCase`,
+`lib/state/forget-case.ts`; exported for a host that deletes one itself): it alone leaves
+the stored state, the last-open pointer and the cached list, under every id it had, and the
+page's memory. Nothing else is written by it: the stored state is changed under the lock, for that
+case alone, and its leaving the memory starts no save (`changeUnsaved`, `store.ts`), which would put this
+page's whole memory over what another page stored. A save that waited its second already still
+comes, without the case. Only a DELETION is remembered (`deletedCases`, for the page's life and for any account):
+each later save leaves it out, so an answer that lands later stores nothing. A case found gone
+can come back and is then stored like any other; messages asked for before it was found gone can
+land after it and are stored too. One found gone while the page's first read of the storage is
+under way comes back with that read, and the next save stores it, until it is found gone again.
+Found gone here means a 404 labelled `CASE_NOT_FOUND`: on an unlabelled one, which a proxy sends
+too, the conversation, title, pin and id mappings stay. On either 404, and after the package's own
+delete, the whole cached list is dropped and read again; if the case was the open one, a 404
+removes the last-open pointer whichever case it names, and a delete moves it to the next case, where one is opened. A new
+stored value that says something of a case is added there. Another open page that still holds
+the case can save it again until it finds it gone.
 
 Growth is bounded by capping the number of conversations and the messages within
 each to recent turns. That is safe because the rows that are kept keep their

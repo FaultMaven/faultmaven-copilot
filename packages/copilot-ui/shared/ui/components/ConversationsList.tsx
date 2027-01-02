@@ -18,6 +18,7 @@ import { CASE_DELETING_NOTICE } from '../../../lib/cases/deleting';
 import { CASE_ARCHIVED_TEXT, CASE_ARCHIVE_IN_PROGRESS_TEXT } from '../../../lib/cases/archive';
 import { DRIVER_READ_ONLY_NOTICE, isCreatedBy } from '../../../lib/cases/driver';
 import { reloadDrivenCaseList } from '../../../lib/state/case-list-reload';
+import { forgetCaseHere } from '../../../lib/state/forget-case';
 import { getEpoch } from '../../../lib/state/session-epoch';
 import { useAppStore } from '../../../lib/state/store';
 import { isCaseWriteRefusal, readBackRefusedWrite } from '../../../lib/state/write-refused';
@@ -358,6 +359,7 @@ export function ConversationsList({
 
       // Success - case deleted
       log.info('Case deleted successfully', { caseId });
+      forgetCaseHere(caseId, 'deleted');
 
       // Add to recently deleted set to prevent it from reappearing if backend is slow to update
       setRecentlyDeleted(prev => new Set(prev).add(caseId));

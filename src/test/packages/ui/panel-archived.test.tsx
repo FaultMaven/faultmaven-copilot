@@ -17,6 +17,7 @@ import { queryClient } from '@faultmaven/copilot-ui/lib/api/query-client';
 import { caseCacheManager } from '@faultmaven/copilot-ui/lib/cache/case-cache';
 import { pendingOpsManager } from '@faultmaven/copilot-ui/lib/optimistic';
 import { memoryManager } from '@faultmaven/copilot-ui/lib/utils/memory-manager';
+import { DRIVER_READ_ONLY_NOTICE } from '@faultmaven/copilot-ui/lib/cases/driver';
 import { unsentOf } from '@faultmaven/copilot-ui/shared/ui/components/UnsentList';
 import { openCase, storedState } from '../../support/stored-state';
 import { createStubHost } from '../../support/host';
@@ -776,6 +777,329 @@ describe('a rename that fails', () => {
     const toast = await screen.findByRole('alert');
     expect(toast).toHaveTextContent('Failed to update title');
     expect(toast).toHaveTextContent("Only the case's driver can add to it.");
+  });
+});
+
+describe('the host says that the case is archived', () => {
+  const WORD = 'This case was archived and is read-only.';
+  const OTHER = { ...LIVE_ROW, case_id: 'case-2', title: 'Slow API', state: 'investigating' };
+  const say = vi.fn();
+  /** The panel in a host that can change its word: `initialCase` stays, as the Dashboard's does. */
+  async function inHost(first: { archived?: boolean; initialCase?: InitialCase; wrapper?: typeof React.StrictMode } = {}) {
+    const initialCase = 'initialCase' in first ? first.initialCase : { kind: 'existing' as const, caseId: CASE };
+    const panel = (archived: boolean | undefined, onOpenRecord = say, readOnly?: boolean) =>
+      <CopilotPanel host={caches.host} initialCase={initialCase} archived={archived} readOnly={readOnly} onOpenRecord={onOpenRecord} onCaseChanged={onCaseChanged} />;
+    const view = render(panel(first.archived), { wrapper: first.wrapper });
+    await settle();
+    await settle();
+    return async (archived: boolean | undefined, onOpenRecord?: typeof say, readOnly?: boolean) => {
+      view.rerender(panel(archived, onOpenRecord, readOnly));
+      await settle();
+      await settle();
+    };
+  }
+  const type = (text: string) => fireEvent.change(screen.getByLabelText('Type your message'), { target: { value: text } });
+  const shownArchived = () => {
+    expect(composer()).toBeNull();
+    expect(screen.queryByRole('button', { name: /send|retry|paste/i })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Open the record' })).toBeInTheDocument();
+  };
+  beforeEach(() => {
+    say.mockReset();
+    answers['GET /api/v1/cases/case-2'] = () => wire(200, OTHER);
+    answers['GET /api/v1/cases/case-2/messages'] = () => wire(200, { messages: [], total_count: 0 });
+    answers['GET /api/v1/cases/case-2/ui'] = () => wire(200, { case_id: 'case-2', state: 'investigating', title: 'Slow API', current_turn: 0 });
+  });
+
+  it.each([
+    ['says live', null],
+    ['fails', serverDown],
+  ])('the panel\'s own read %s: read-only all the same, until the host says otherwise; what was typed is there all along', async (_read, answer) => {
+    const tell = await inHost();
+    type('half a question');
+    if (answer) answers[`GET ${CASE_PATH}`] = answer;
+    const before = requests(CASE_PATH).length;
+    await tell(true);
+    shownArchived();
+    expect(screen.getByRole('note')).toHaveTextContent(WORD);
+    expect(notSent().getByLabelText('Message')).toHaveValue('half a question');
+    expect(screen.getByText('The log volume grew.')).toBeInTheDocument();
+    expect(requests(CASE_PATH)).toHaveLength(before + 1);
+    await tell(true);
+    expect(requests(CASE_PATH)).toHaveLength(before + 1);
+
+    await refuseContent(); // Read live once more, or not at all.
+    await act(async () => { await useAppStore.getState().readCaseBack(CASE); });
+    shownArchived();
+
+    const told = requests(CASE_PATH).length;
+    await tell(false);
+    expect(requests(CASE_PATH)).toHaveLength(told + 1);
+    expect(screen.getByLabelText('Type your message')).toHaveValue('half a question');
+    expect(screen.queryByText(WORD)).toBeNull();
+  });
+
+  it('the panel\'s own read says so too: its date, its kept messages go, a refused question stays', async () => {
+    const tell = await inHost();
+    answers[`POST ${CASE_PATH}/turns`] = serverDown;
+    await ask('is it the audit log?');
+    archiveIt();
+    await tell(true);
+    shownArchived();
+    expect(screen.getByRole('note')).toHaveTextContent(NOTICE);
+    await waitFor(() => expect(screen.queryByText('The log volume grew.')).toBeNull());
+    expect(screen.getByText('is it the audit log?')).toBeInTheDocument();
+    expect(caches.data[POINTER]).toBeUndefined();
+  });
+
+  it('from the start: one read of the row, and no composer on the way', async () => {
+    row = { ...LIVE_ROW, state: 'investigating', closure_reason: null, closed_at: null };
+    const composers = vi.fn();
+    const seen = new MutationObserver(() => { if (composer()) composers(); });
+    seen.observe(document.body, { childList: true, subtree: true });
+    await inHost({ archived: true });
+    shownArchived();
+    seen.disconnect();
+    expect(composers).not.toHaveBeenCalled();
+    expect(requests(CASE_PATH)).toHaveLength(1);
+  });
+
+  it('an undo: read-only until the panel has read the row itself, then whole', async () => {
+    const tell = await inHost();
+    archiveIt();
+    await tell(true);
+    const read = gate();
+    rowHeld = read.held;
+    row = { ...LIVE_ROW };
+    await tell(false);
+    shownArchived();
+    await read.open();
+    await settle();
+    expect(composer()).toBeInTheDocument();
+    expect(screen.getByText('The log volume grew.')).toBeInTheDocument();
+  });
+
+  it('a failed upload, and a row that reads live: its paste is listed, however old', async () => {
+    row = { ...LIVE_ROW, state: 'investigating', closure_reason: null, closed_at: null };
+    const tell = await inHost();
+    answers[`POST ${CASE_PATH}/turns`] = serverDown;
+    await upload('ERROR disk full', 'read this');
+    await tell(true);
+    await act(async () => { await useAppStore.getState().readCaseBack(CASE); });
+    pendingOpsManager.cleanup(-1);
+    await reopen();
+    expect(notSent().getByLabelText('Pasted text')).toHaveValue('ERROR disk full');
+    shownArchived();
+  });
+
+  it('another case open in the panel is live, and coming back is not', async () => {
+    const tell = await inHost();
+    await tell(true);
+    act(() => useAppStore.getState().handleCaseSelect('case-2'));
+    await settle();
+    expect(composer()).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Open the record' })).toBeNull();
+    await reopen();
+    shownArchived();
+  });
+
+  it.each([['a new chat', { kind: 'new' } as const], ['nothing', undefined]])('of a panel opened on %s: it names no case, and nothing changes', async (_what, initialCase) => {
+    const tell = await inHost({ initialCase });
+    await reopen();
+    const before = requests(CASE_PATH).length;
+    await tell(true);
+    expect(composer()).toBeInTheDocument();
+    expect(requests(CASE_PATH)).toHaveLength(before);
+  });
+
+  describe('focus', () => {
+    const box = () => screen.getByLabelText('Type your message');
+    const record = () => screen.getByRole('button', { name: 'Open the record' });
+    const undo = (tell: Awaited<ReturnType<typeof inHost>>) => { row = { ...LIVE_ROW }; return tell(false); };
+    /** A control of the page around the panel. */
+    const outside = () => document.body.appendChild(document.createElement('button'));
+    afterEach(() => document.querySelectorAll('body > button').forEach((button) => button.remove()));
+
+    it.each([['', undefined], [' in StrictMode', React.StrictMode]])('in the message box as the host says it: on the notice; on "Open the record" as it is undone: in the message box%s', async (_how, wrapper) => {
+      const tell = await inHost({ wrapper });
+      box().focus();
+      await tell(true);
+      expect(screen.getByRole('note')).toHaveFocus();
+      expect(screen.getByRole('note')).toHaveAttribute('tabindex', '-1');
+      record().focus();
+      await undo(tell);
+      expect(box()).toHaveFocus();
+    });
+
+    it('on another control of the composer as the server refuses: on the notice', async () => {
+      row = { ...LIVE_ROW, state: 'investigating', closure_reason: null, closed_at: null }; // A closed case takes no file.
+      await inHost();
+      const attach = screen.getByRole('button', { name: 'Upload file' });
+      attach.focus();
+      act(() => useAppStore.getState().setConversations({}));
+      expect(screen.queryByText('The log volume grew.')).toBeNull();
+      expect(attach).toHaveFocus(); // Drawn again, and nothing gave way.
+      archiveIt();
+      await refuseContent();
+      expect(screen.getByRole('note')).toHaveFocus();
+    });
+
+    /** What the panel finds as it reads the case again. */
+    const found = async (now: Record<string, unknown>) => {
+      row = { ...row, ...now };
+      await act(async () => { await useAppStore.getState().readCaseBack(CASE); });
+      await settle();
+    };
+    const note = () => screen.getByRole('note');
+
+    it('in the message box as a delete of the case starts: on the notice, and back as it ends', async () => {
+      await inHost();
+      box().focus();
+      await found({ deleting: true });
+      expect(note()).toHaveTextContent('This case is being deleted');
+      expect(note()).toHaveFocus();
+      await found({ deleting: false });
+      expect(box()).toHaveFocus();
+    });
+
+    it('in the message box as somebody else gets to drive the case: on the notice, and back with the case', async () => {
+      const tell = await inHost();
+      box().focus();
+      await tell(false, say, true); // Each host passes what it reads of the driver so.
+      expect(note()).toHaveTextContent(DRIVER_READ_ONLY_NOTICE);
+      expect(note()).toHaveFocus();
+      await tell(false, say, false);
+      expect(box()).toHaveFocus();
+    });
+
+    it.each([
+      ['"Open the record"', () => record()],
+      ['the "Not sent" list', () => notSent().getByLabelText('Message')],
+    ])('on %s, and the archive is undone for a reader who does not drive the case: on the notice that follows', async (_where, from) => {
+      const tell = await inHost();
+      type('half a thought');
+      await tell(true);
+      from().focus();
+      row = { ...LIVE_ROW };
+      await tell(false, say, true);
+      expect(note()).toHaveTextContent(DRIVER_READ_ONLY_NOTICE);
+      expect(note()).toHaveFocus();
+    });
+
+    it('on "Open the record" as a delete starts: on the notice that follows; what has focus and stays keeps it, untouched', async () => {
+      const tell = await inHost();
+      type('half a thought');
+      await tell(true);
+      record().focus();
+      await found({ deleting: true });
+      expect(note()).toHaveTextContent('This case is being deleted');
+      expect(note()).toHaveFocus();
+
+      const given = vi.spyOn(HTMLElement.prototype, 'focus');
+      await found({ deleting: false });
+      expect(record()).toBeInTheDocument();
+      expect(note()).toHaveFocus();
+      const listed = notSent().getByLabelText('Message');
+      listed.focus();
+      given.mockClear();
+      await found({ deleting: true });
+      expect(listed).toHaveFocus();
+      expect(given).not.toHaveBeenCalled();
+      given.mockRestore();
+    });
+
+    it.each([
+      ['the notice itself', () => note()],
+      ['the "Not sent" list', () => notSent().getByLabelText('Message')],
+    ])('on %s as it is undone: in the message box, after what it holds; the page is not scrolled', async (_where, from) => {
+      const given = vi.spyOn(HTMLElement.prototype, 'focus');
+      const tell = await inHost();
+      type('half a thought');
+      box().focus();
+      given.mockClear();
+      await tell(true);
+      expect(given.mock.calls).toEqual([[{ preventScroll: true }]]);
+      from().focus();
+      given.mockClear();
+      await undo(tell);
+      expect(box()).toHaveFocus();
+      expect(box()).toMatchObject({ value: 'half a thought', selectionStart: 14, selectionEnd: 14 });
+      expect(given.mock.calls).toEqual([[{ preventScroll: true }]]);
+      given.mockRestore();
+    });
+
+    it.each([
+      ['in the page around the panel: it stays', () => outside(), (at: HTMLElement) => at],
+      ['on "Open the record": in the message box', () => record(), () => box()],
+    ])('"Paste data" is open across the archive and its undo, focus %s', async (_what, from, to) => {
+      row = { ...LIVE_ROW, state: 'investigating', closure_reason: null, closed_at: null }; // A closed case takes no data.
+      const tell = await inHost();
+      fireEvent.click(screen.getByRole('button', { name: 'Paste data' }));
+      const paste = () => screen.getByLabelText('Paste data content');
+      expect(paste()).toHaveFocus();
+      fireEvent.change(paste(), { target: { value: 'ERROR disk full' } });
+      await tell(true);
+      const at = from();
+      at.focus();
+      await tell(false);
+      expect(paste()).toHaveValue('ERROR disk full');
+      expect(to(at)).toHaveFocus();
+    });
+
+    it('on what is staged for a live case, as its turn lands and takes it away: not moved', async () => {
+      row = { ...LIVE_ROW, state: 'investigating', closure_reason: null, closed_at: null };
+      await inHost();
+      fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [new File(['x'], 'disk.log', { type: 'text/plain' })] } });
+      screen.getByRole('button', { name: 'Remove file' }).focus();
+      await ask('read this');
+      expect(screen.queryByRole('button', { name: 'Remove file' })).toBeNull();
+      expect(document.body).toHaveFocus();
+    });
+
+    it('in the page around the panel, or nowhere: it stays, both ways', async () => {
+      const tell = await inHost();
+      for (const at of [outside(), document.body]) {
+        (document.activeElement as HTMLElement).blur();
+        at.focus();
+        await tell(true);
+        shownArchived();
+        expect(at).toHaveFocus();
+        await undo(tell);
+        expect(composer()).toBeInTheDocument();
+        expect(at).toHaveFocus();
+      }
+    });
+
+    it('in the message box, and another case, known to be archived, is opened: not on its notice', async () => {
+      await inHost({ initialCase: { kind: 'existing', caseId: 'case-2' } });
+      box().focus();
+      act(() => useAppStore.setState({ archivedCaseIds: { [CASE]: true } }));
+      act(() => useAppStore.getState().handleCaseSelect(CASE));
+      shownArchived();
+      expect(screen.getByRole('note')).not.toHaveFocus();
+    });
+
+    it('in the sidebar, on the row of another case that turns out archived: it stays', async () => {
+      await inHost({ initialCase: { kind: 'existing', caseId: 'case-2' } });
+      const listed = screen.getByRole('button', { name: 'Menu for Disk pressure' });
+      listed.focus();
+      archiveIt();
+      fireEvent.click(screen.getByText('Disk pressure'));
+      expect(listed).toHaveFocus();
+      await waitFor(shownArchived);
+      expect(screen.getByRole('note')).not.toHaveFocus();
+    });
+  });
+
+  it('"Open the record" calls the host\'s own way, the one it has now, and nothing else', async () => {
+    const tell = await inHost({ archived: true });
+    const later = vi.fn();
+    await tell(true, later);
+    fireEvent.click(screen.getByRole('button', { name: 'Open the record' }));
+    expect(later.mock.calls).toEqual([[CASE]]);
+    expect(say).not.toHaveBeenCalled();
+    expect(caches.dashboard).not.toHaveBeenCalled();
+    expect(onCaseChanged).not.toHaveBeenCalled();
   });
 });
 

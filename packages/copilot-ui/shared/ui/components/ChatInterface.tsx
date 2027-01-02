@@ -13,8 +13,7 @@ import { UserCase, TurnIntent, QuerySource } from '../../../lib/api';
 import { createLogger } from '../../../lib/utils/logger';
 import { DRIVER_READ_ONLY_NOTICE } from '../../../lib/cases/driver';
 import { OPEN_RECORD_LABEL } from '../../../lib/cases/archive';
-import { useAppStore } from '../../../lib/state/store';
-import { openCaseArchived } from '../../../lib/state/slices/cases-slice';
+import { useOpenCaseArchived } from '../hooks/useOpenCaseArchived';
 import { unsentOf } from './UnsentList';
 
 const log = createLogger('ChatInterface');
@@ -51,6 +50,28 @@ interface ChatInterfaceProps {
   setActiveCase?: (updater: (prev: UserCase | null) => UserCase | null) => void;
 }
 
+/**
+ * Where the composer stands, or a notice in its place. When what had focus in it goes as one gives way
+ * to the other, or to another notice, for the same case, what stands there now takes focus, not <body>.
+ */
+class InputArea extends React.Component<React.PropsWithChildren<{ caseId?: string; readOnly: boolean }>> {
+  private area = React.createRef<HTMLDivElement>();
+  getSnapshotBeforeUpdate(before: InputArea['props']) {
+    const { caseId, readOnly } = this.props;
+    return before.caseId === caseId && (before.readOnly || readOnly) && this.area.current!.contains(document.activeElement);
+  }
+  componentDidUpdate(_props: InputArea['props'], _state: unknown, hadFocus: boolean) {
+    const area = this.area.current!;
+    if (!hadFocus || area.contains(document.activeElement)) return;
+    const now = area.querySelector<HTMLElement>(this.props.readOnly ? '[role="note"]' : '[aria-label="Type your message"]');
+    now?.focus({ preventScroll: true });
+    if (now instanceof HTMLTextAreaElement) now.setSelectionRange(now.value.length, now.value.length); // Else it types before what is there.
+  }
+  render() {
+    return <div ref={this.area} className="flex-shrink-0">{this.props.children}</div>;
+  }
+}
+
 export const ChatInterface: React.FC<ChatInterfaceProps> = ({
   activeCaseId,
   activeCase,
@@ -73,7 +94,7 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
   setActiveCase
 }) => {
   const currentMessages = activeCaseId ? conversations[activeCaseId] || [] : [];
-  const archived = useAppStore(openCaseArchived);
+  const archived = useOpenCaseArchived();
 
   // Check if interaction is allowed — terminal cases allow text Q&A but not evidence
   const isTerminal = !!activeCase && (activeCase.state === 'resolved' || activeCase.state === 'closed');
@@ -176,9 +197,11 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
           write. A disabled composer says "you may write here, later", which is
           not what a case someone else drives means, and the upload affordance beside
           it would still be there to press. */}
+      <InputArea caseId={activeCaseId} readOnly={readOnly === true}>
       {readOnly && (
         <div
           role="note"
+          tabIndex={-1} // Takes focus from `InputArea`.
           className="flex-shrink-0 px-4 py-3 border-t border-fm-border bg-fm-surface text-xs text-fm-text-tertiary"
         >
           {readOnlyNotice}
@@ -221,6 +244,7 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
         }
       />
       )}
+      </InputArea>
     </div>
   );
 };

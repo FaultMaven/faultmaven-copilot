@@ -147,6 +147,12 @@ memory and in storage stays until the next panel mounts. Saying it again, or aft
 another account has signed in, changes nothing of the other account's. Said late,
 after the same account has signed in again, it empties that account's open panel.
 
+A host that deletes a case itself calls `forgetStoredCase(userId, caseId)` after it, with
+or without a panel, once `setHostStore` was called: nothing of that case stays stored for
+that account, no later save of the page has it, and the other cases are not touched. It
+rejects when something could not be removed. A host that reads the
+case itself passes the panel `archived` and `onOpenRecord`, so that both show the same.
+
 The transport's `accessToken()` is for the session's user. A host that can see
 that its stored credential now belongs to someone else (another account signed
 in, and the host has not moved the panel off the old one yet) throws

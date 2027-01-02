@@ -354,6 +354,24 @@ describe('the chat-data offer (#328)', () => {
     expect(document.activeElement).toBe(textpad());
   });
 
+  it.each([
+    ['the Paste data button', () => fireEvent.click(screen.getByRole('button', { name: 'Paste data' }))],
+    ['the data-box action', () => fireEvent.click(resubmitButton())],
+    ['Edit, on what is staged', () => {
+      fireEvent.paste(box(), { clipboardData: { getData: () => BLOCKS } });
+      expect(document.activeElement).toBe(box()); // A large paste is staged, and leaves the focus.
+      fireEvent.click(screen.getByText('Edit'));
+    }],
+  ])('opened by %s, the textpad has focus, and again each time', (_how, open) => {
+    renderChat();
+    for (let time = 0; time < 2; time++) {
+      box().focus();
+      open();
+      expect(document.activeElement).toBe(textpad());
+      fireEvent.click(screen.getByRole('button', { name: 'Close paste scratchpad' }));
+    }
+  });
+
   // #345 review: a DECIDE sends and the data-box action does not; a screen
   // reader must hear the difference, not two identical labels.
   it('names the data-box card as opening Paste data, and describes it with its body', () => {

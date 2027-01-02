@@ -25,9 +25,10 @@ import { sourcesToShow } from '../turn-sources';
 import type { StoreState } from '../store';
 import { ownedStorage, writingFor } from '../../owned-storage';
 import { CURRENT_CASE_KEY } from '../stored-state';
-import { CaseArchivedError, CaseNotFoundError } from '../../errors/types';
+import { CaseArchivedError, CaseNotFoundError, isUnlabelledNotFound } from '../../errors/types';
 import { ErrorClassifier } from '../../errors/classifier';
 import { reloadDrivenCaseList } from '../case-list-reload';
+import { forgetCaseHere, withoutServed } from '../forget-case';
 import { endNewChat, endNewChatUnlessItClaimed } from '../lazy-case';
 import { nextDeletingReread } from '../../cases/deleting';
 
@@ -153,7 +154,7 @@ export interface CasesSlice {
    * (`CaseNotFoundError`: deleted elsewhere, or no longer readable by this
    * account); it also closes the case when it is the open one, raising
    * `goneCaseNotice`, and reloads the sidebar past its cache, whichever case
-   * is open (#384).
+   * is open (#384). Only a labelled one has what is stored of it forgotten.
    */
   readCaseBack: (caseId: string) => Promise<CaseReadBack>;
   /** A 409 `CASE_ARCHIVED`: marks the case and, unless `read: false`, reads its row once, after its opening's read. */
@@ -232,7 +233,7 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
     schedule(null); // holds the case's slot synchronously: no second chain
   };
 
-  /** THE single writer of this key. It serves a reload alone, so a write that fails is logged and nobody's work fails with it. */
+  /** THE single writer of this key; `forget-case.ts` only removes it. It serves a reload alone, so a write that fails is logged and nobody's work fails with it. */
   const storeOpenCase = async (caseId: string | null): Promise<void> => {
     const owner = writingFor();
     try {
@@ -254,11 +255,7 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
   const forgetArchived = async (caseId: string, epoch: number): Promise<void> => {
     if (opening?.caseId === caseId) await opening.writes;
     if (epoch !== getEpoch() || (get().activeCase?.case_id === caseId && !get().activeCase?.archive)) return;
-    set((state) => {
-      const { [caseId]: held, ...conversations } = state.conversations;
-      const unsent = (held ?? []).filter((item) => !isCommittedMessage(item));
-      return { conversations: unsent.length > 0 ? { ...conversations, [caseId]: unsent } : conversations };
-    });
+    set((state) => ({ conversations: withoutServed(state.conversations, new Set([caseId])) }));
     if (get().activeCaseId === caseId) await storeOpenCase(null);
   };
 
@@ -681,6 +678,8 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
             set({ activeCase: null, hasUnsavedNewChat: false, goneCaseNotice: { caseId: resolvedCaseId } });
             void get().setActiveCaseId(null);
           }
+          // Only the API's own word removes what is stored: an unlabelled 404 can be a proxy's while the API restarts.
+          if (!isUnlabelledNotFound(error)) forgetCaseHere(resolvedCaseId, 'gone');
           void reloadDrivenCaseList(epoch);
           return { kind: 'gone' };
         }
