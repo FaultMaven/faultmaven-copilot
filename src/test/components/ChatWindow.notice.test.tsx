@@ -108,8 +108,7 @@ describe('ChatWindow — system notices', () => {
   });
 
   it('claims no turn, and leaves the surrounding turns labelled', () => {
-    // `turn_number` is carried (the delta merge's turn floor needs it) but not
-    // printed: it is whichever turn was open when the background job finished,
+    // `turn_number` is carried but not printed: it is whichever turn was open when the background job finished,
     // so printing it would assert membership in an exchange the notice had no
     // part in.
     const { container } = renderChat();

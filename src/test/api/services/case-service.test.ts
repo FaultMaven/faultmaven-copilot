@@ -4,6 +4,7 @@ import vocabularies from '@faultmaven/copilot-ui/types/contract-vocabularies.jso
 import * as client from '@faultmaven/copilot-ui/lib/api/client';
 import { caseCacheManager } from '@faultmaven/copilot-ui/lib/cache/case-cache';
 import { getEpoch } from '@faultmaven/copilot-ui/lib/state/session-epoch';
+import { useAppStore } from '@faultmaven/copilot-ui/lib/state/store';
 import {
   AuthenticationError,
   CaseNotFoundError,
@@ -952,6 +953,23 @@ describe('Case Service', () => {
       expect(calls[1]).toContain('offset=150');
       expect(data.messages).toHaveLength(124);
       expect(data.retrieved_count).toBe(124);
+    });
+
+    it('goes on behind a page that is short because the server left out a message it cannot read (faultmaven#3689)', async () => {
+      // As the server answers: the page counts the row it left out, in `has_more` too.
+      const rows = makeMessages(0, 150).map((row, i) => ({ ...row, turn_number: Math.floor(i / 2) + 1 }));
+      (client.authenticatedFetchWithRetry as any).mockImplementation(async (address: string) => {
+        const offset = Number(new URL(address).searchParams.get('offset') ?? 0);
+        const messages = rows.slice(offset, offset + 100).filter((row) => row.message_id !== 'm40');
+        return mockResponse({ messages, total_count: 150, retrieved_count: messages.length, has_more: offset + 100 < 150 });
+      });
+      const readable = rows.map((row) => row.message_id).filter((id) => id !== 'm40');
+
+      for (const _opening of [1, 2, 3]) {
+        await useAppStore.getState().fetchConversationDelta('case-short-page');
+      }
+      expect(useAppStore.getState().conversations['case-short-page'].map((row) => row.id)).toEqual(readable);
+      (client.authenticatedFetchWithRetry as any).mockReset();
     });
 
     it('does not loop forever when total_count is overstated', async () => {

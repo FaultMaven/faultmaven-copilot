@@ -7,12 +7,8 @@
  * therefore invisible to the dedup for the life of the conversation, and any
  * fetch that re-reads them appends a DUPLICATE rather than recognising them.
  *
- * That is not a rare path. The delta offset is a count of local rows used as an
- * INDEX into the backend list, so it stays exact only while every local row
- * corresponds to a backend row. Wherever that correspondence breaks — a skipped
- * blank row, a notice written between backend-sourced and locally-submitted rows
- * — the fetch over-reads into locally-submitted turns, which is precisely where
- * the dedup cannot see.
+ * That is every opening after a turn of the user's own: its rows have no
+ * `position`, so the read starts before them and brings their copies.
  *
  * So: reconcile rather than dedup. An incoming backend row that matches a local
  * committed row still carrying an `opt_` id, on **turn number AND slot**, IS
@@ -35,10 +31,13 @@
  *    carries a backend id and dedups by id forever after. The reconciliation is
  *    a one-time repair per row, not a permanent compensation.
  *
- * Ambiguity is refused rather than guessed: if a `(turn, slot)` key has more
- * than one local candidate, no adoption happens for it and the caller's normal
- * append path runs. That reintroduces the duplicate for that one row — the
- * status quo — which is strictly better than adopting an id onto the wrong turn.
+ * More than one candidate for a `(turn, slot)`, on either side (a case's
+ * `initial_message` is stamped turn 1, as its first turn is): the text decides,
+ * and equal texts are taken one each, in order. A row whose text none of them
+ * has is not guessed at: no adoption happens for it and the caller's normal
+ * append path runs. That leaves a duplicate, where `inServerOrder` says, which
+ * is strictly better than adopting an id onto the wrong turn and losing what the
+ * user said.
  */
 
 import type { OptimisticConversationItem } from '../optimistic';
@@ -67,7 +66,17 @@ export function slotOf(row: {
   return null;
 }
 
-const keyOf = (turn: number, slot: MessageSlot) => `${turn}|${slot}`;
+/** The rows by turn and slot. */
+function byTurnAndSlot(rows: OptimisticConversationItem[]): Map<string, OptimisticConversationItem[]> {
+  const groups = new Map<string, OptimisticConversationItem[]>();
+  for (const row of rows) {
+    const slot = slotOf(row);
+    if (!slot || typeof row.turn_number !== 'number') continue;
+    const key = `${row.turn_number}|${slot}`;
+    groups.set(key, [...(groups.get(key) ?? []), row]);
+  }
+  return groups;
+}
 
 export interface ReconcileResult {
   /** `existing`, with any adopted row rewritten to its backend identity. */
@@ -96,43 +105,25 @@ export function reconcileOptimisticIds(
 
   const existingIds = new Set(existing.map((m) => m.id));
 
-  // Index the eligible local rows by (turn, slot). A key holding more than one
-  // row is ambiguous and is dropped from the index entirely rather than
-  // resolved by position — see the module comment.
-  const byKey = new Map<string, OptimisticConversationItem[]>();
-  for (const row of existing) {
-    if (!isCommittedMessage(row) || !isOptimisticId(row.id)) continue;
-    const slot = slotOf(row);
-    if (!slot || typeof row.turn_number !== 'number') continue;
-    const key = keyOf(row.turn_number, slot);
-    byKey.set(key, [...(byKey.get(key) ?? []), row]);
-  }
-  if (byKey.size === 0) return { rows: existing, adopted };
+  const local = byTurnAndSlot(existing.filter((row) => isCommittedMessage(row) && isOptimisticId(row.id)));
+  // A row already present by id is the dedup's to handle: nothing to reconcile.
+  const arrived = byTurnAndSlot(incoming.filter((row) => !existingIds.has(row.id)));
 
   // localId -> the backend row that claims it, and the slot they matched on.
   const claims = new Map<
     string,
     { row: OptimisticConversationItem; slot: MessageSlot }
   >();
-  const consumed = new Set<string>();
-
-  for (const row of incoming) {
-    // Already present by id: the dedup handles it, nothing to reconcile.
-    if (existingIds.has(row.id)) continue;
-    const slot = slotOf(row);
-    if (!slot || typeof row.turn_number !== 'number') continue;
-
-    const candidates = byKey.get(keyOf(row.turn_number, slot));
-    if (!candidates || candidates.length !== 1) continue;
-
-    const target = candidates[0];
-    // One backend row per local row: a second incoming row with the same key
-    // falls through to the append path rather than overwriting the adoption.
-    if (consumed.has(target.id)) continue;
-
-    consumed.add(target.id);
-    claims.set(target.id, { row, slot });
-    adopted.add(row.id);
+  for (const [key, targets] of local) {
+    const copies = arrived.get(key) ?? [];
+    const only = targets.length === 1 && copies.length === 1;
+    for (const target of targets) {
+      const slot = slotOf(target)!;
+      const row = copies.find((copy) => !adopted.has(copy.id) && (only || copy[slot] === target[slot]));
+      if (!row) continue;
+      claims.set(target.id, { row, slot });
+      adopted.add(row.id);
+    }
   }
 
   if (claims.size === 0) return { rows: existing, adopted };
@@ -161,7 +152,7 @@ export function reconcileOptimisticIds(
       // adopting on one would silently delete the other. No current path mints
       // such a row (the optimistic items carry `response: ''` beside a real
       // `question`), but the content it would destroy is not recoverable: the
-      // backend row carrying it may already sit behind the delta offset.
+      // backend row carrying it may stand before what is read again.
       [claim.slot]: claim.row[claim.slot]
     };
   });

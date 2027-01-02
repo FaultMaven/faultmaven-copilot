@@ -26,24 +26,18 @@ export type StoreState = AppSlice & AuthSlice & SessionSlice & CasesSlice & Pend
 /**
  * Schema version of the persisted `conversations` map.
  *
- * The delta fetch in `handleCaseSelect` uses the local committed-message count
- * as an OFFSET into the backend row list, which is only meaningful while the
- * local copy is a lossless prefix of that list. Builds before v2 filtered
- * `role: "system"` rows out at the mapper, so every cached conversation on such
- * a build is short by exactly the rows it dropped — and the offset therefore
- * points PAST them. They can never be re-requested: the fix for #209 would
- * reach new notices only, and miss the case that already has a stuck runbook
- * conversion, which is the one the user is waiting on.
+ * The delta fetch (`fetchConversationDelta`) reads from the last row held, so a
+ * row that an older build left out before it is never asked for again. Builds
+ * before v2 filtered `role: "system"` rows out at the mapper: the fix for #209
+ * would reach new notices only, and miss the case that already has a stuck
+ * runbook conversion, which is the one the user is waiting on.
  *
  * v3 (#213) discards caches written before the delta merge reconciled
  * locally-minted ids. Two reasons, and the first is not merely cosmetic:
  *
  *  - A cache that ALREADY holds a duplicated turn cannot repair itself. The
  *    reconciliation skips an incoming row whose id is already present, so the
- *    backend rows can never claim the `opt_` ones — and the inflated committed
- *    count pushes `offset` past the backend's row count, so the fetch returns an
- *    empty page, `incoming` is empty, and the merge never runs again. That case
- *    is frozen for new messages too, not just stuck with the duplicate.
+ *    backend rows can never claim the `opt_` ones.
  *  - Rows written by an older build carry a `highestTurn + 1` PREDICTION as
  *    their turn number. The matcher trusts turn numbers, so a wrong prediction
  *    could match a different backend turn in the same slot and adopt its content
@@ -63,9 +57,11 @@ export type StoreState = AppSlice & AuthSlice & SessionSlice & CasesSlice & Pend
  *
  * A version mismatch discards the cached conversations at hydrate
  * (`useDataRecovery`), so each case reopens at offset 0 and re-reads the whole
- * list — notices included, in backend order, with backend message_ids. Nothing
- * is lost: committed messages all live on the backend (transient ones are never
- * persisted), and titles, pins and id-mappings are untouched. Re-merging into a
+ * list — notices included, in backend order, with backend message_ids. No message
+ * is lost: committed ones all live on the backend (transient ones are never
+ * persisted), and titles, pins and id-mappings are untouched. What `/messages`
+ * does not carry is: the suggestions of the user's own answers, each of them, and
+ * the chips of the user's own files. So bump it only for what reading the conversation again cannot repair. Re-merging into a
  * cache written by an older build was the alternative and is worse: a recovered
  * mid-list row would append at the END, out of order.
  *
@@ -75,11 +71,12 @@ export type StoreState = AppSlice & AuthSlice & SessionSlice & CasesSlice & Pend
  * without the bump a conversation loaded before this build never shows its
  * runbooks, while the same case on a fresh device does.
  *
+ * `position` (faultmaven#3689) needed no bump: with no row that has one, the whole
+ * conversation is read and gives each its own, and lost messages come back with it.
+ *
  * Bump this whenever a change alters WHICH backend rows reach the store, what
  * the store may assume about the rows it already holds, or which fields a row
- * read from the backend carries. The first two invalidate the prefix
- * assumption the offset depends on; the third leaves cached rows without a
- * field the delta fetch never goes back for.
+ * read from the backend carries: the delta fetch goes back for none of them.
  */
 export const CONVERSATION_CACHE_VERSION = 5;
 

@@ -78,6 +78,12 @@ export interface OptimisticConversationItem extends ConversationItem {
   optimistic: boolean; // Can be true for optimistic, false for confirmed
   originalId?: string;
   pendingOperationId?: string;
+  /**
+   * Where the row stands in the server's conversation: its index in `GET /cases/{id}/messages`, kept from
+   * the read that brought it. A committed row without one has not been read back yet, whatever its id,
+   * or was stored before rows had one.
+   */
+  position?: number;
 }
 
 /**

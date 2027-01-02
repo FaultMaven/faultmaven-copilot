@@ -74,8 +74,8 @@ describe('reconcileOptimisticIds', () => {
     // `ChatWindow` renders `question` and `response` off the same item
     // independently, so a row with two truthy slots is renderable. Adopting on
     // the question match must not clear the response — the content is not
-    // recoverable, since the backend row carrying it may already sit behind the
-    // delta offset. No current path mints such a row; this pins the property so
+    // recoverable, since the backend row carrying it may stand before what is
+    // read again. No current path mints such a row; this pins the property so
     // one could not silently lose data later.
     const existing = [
       row({ id: 'opt_msg_1', question: 'q', response: 'a', turn_number: 3 })
@@ -105,33 +105,37 @@ describe('reconcileOptimisticIds', () => {
     // …so the caller appends it, and the notice reaches the user.
   });
 
-  it('leaves two notices in one turn alone', () => {
-    const existing = [row({ id: 'opt_msg_1', notice: 'first', turn_number: 4 })];
-    const incoming = [
-      row({ id: 'm-a', notice: 'first', turn_number: 4 }),
-      row({ id: 'm-b', notice: 'second', turn_number: 4 })
-    ];
+  const ids = (rows: OptimisticConversationItem[]) => rows.map((r) => [r.id, r.question ?? r.response ?? r.notice]);
 
-    const { adopted } = reconcileOptimisticIds(existing, incoming);
-
-    // The single local notice can be claimed once; the second incoming row
-    // falls through to the append path rather than overwriting the adoption.
-    expect(adopted.has('m-a')).toBe(true);
-    expect(adopted.has('m-b')).toBe(false);
+  it('takes, of two rows for its turn and slot, the one with its text', () => {
+    const existing = [row({ id: 'opt_msg_1', notice: 'second', turn_number: 4 })];
+    const incoming = [row({ id: 'm-a', notice: 'first', turn_number: 4 }), row({ id: 'm-b', notice: 'second', turn_number: 4 })];
+    const { rows, adopted } = reconcileOptimisticIds(existing, incoming);
+    expect(ids(rows)).toEqual([['m-b', 'second']]);
+    expect([...adopted]).toEqual(['m-b']);
   });
 
-  it('refuses an ambiguous (turn, slot) rather than guessing', () => {
-    // Two local rows in the same slot of the same turn should not happen — a
-    // user message increments the turn — but adopting an id onto the wrong turn
-    // is worse than the duplicate this exists to prevent, so it declines.
-    const existing = [
-      row({ id: 'opt_msg_1', question: 'first', turn_number: 3 }),
-      row({ id: 'opt_msg_2', question: 'second', turn_number: 3 })
-    ];
-    const incoming = [row({ id: 'm-3-u', question: 'first', turn_number: 3 })];
+  it('a case\'s initial message is stamped turn 1, as its first turn is: the own question takes its own copy', () => {
+    const existing = localTurn(1, 'mine', 'answer');
+    const initial = row({ id: 'm-0', question: 'the case was opened with this', turn_number: 1 });
+    const { rows, adopted } = reconcileOptimisticIds(existing, [initial, ...backendTurn(1, 'mine', 'answer')]);
+    expect(ids(rows)).toEqual([['m-1-u', 'mine'], ['m-1-a', 'answer']]);
+    expect([...adopted]).toEqual(['m-1-u', 'm-1-a']);
+  });
 
-    const { rows, adopted } = reconcileOptimisticIds(existing, incoming);
+  it('two rows with one text take two copies with it, one each and in order', () => {
+    const existing = [row({ id: 'opt_msg_1', question: 'go on', turn_number: 3 }), row({ id: 'opt_msg_2', question: 'go on', turn_number: 3 })];
+    const incoming = [row({ id: 'm-1', question: 'go on', turn_number: 3 }), row({ id: 'm-2', question: 'go on', turn_number: 3 })];
+    expect(ids(reconcileOptimisticIds(existing, incoming).rows)).toEqual([['m-1', 'go on'], ['m-2', 'go on']]);
+    // One copy: the first takes it, and the other is left as it is.
+    expect(ids(reconcileOptimisticIds(existing, incoming.slice(0, 1)).rows)).toEqual([['m-1', 'go on'], ['opt_msg_2', 'go on']]);
+  });
 
+  it.each([
+    ['two rows of the answer', [row({ id: 'opt_msg_1', question: 'mine', turn_number: 3 })], ['this', 'that']],
+    ['two rows held', [row({ id: 'opt_msg_1', question: 'mine', turn_number: 3 }), row({ id: 'opt_msg_2', question: 'mine too', turn_number: 3 })], ['this']],
+  ])('does not guess between %s when no text is its own', (_what, existing, texts) => {
+    const { rows, adopted } = reconcileOptimisticIds(existing, texts.map((question, i) => row({ id: `m-${i}`, question, turn_number: 3 })));
     expect(adopted.size).toBe(0);
     expect(rows).toBe(existing);
   });

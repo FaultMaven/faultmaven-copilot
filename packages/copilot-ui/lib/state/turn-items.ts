@@ -5,6 +5,7 @@ import type { OptimisticConversationItem } from '../optimistic';
 import { isCommittedMessage } from '../utils/memory-manager';
 import { isOptimisticId } from '../utils/data-integrity';
 import { slotOf } from './reconcile-message-ids';
+import { inServerOrder } from './server-order';
 import { investigationTurnFor, serverSuppliesInvestigationTurn } from './turn-label';
 import { rowsBefore, sourcesToShow } from './turn-sources';
 
@@ -32,7 +33,7 @@ export interface ApplyTurnOptions {
 /**
  * Commit a successful turn: the conversation `rows` with the two optimistic
  * rows `ids` names replaced by what `response` says. Every other row is
- * returned as it is.
+ * returned as it is, and all of them in the one order (`inServerOrder`).
  *
  * The ONE mapping from `TurnResponse` to stored rows, for both turn paths
  * (`useMessageSubmission`, `useDataUpload`). Each used to write its own, behind
@@ -52,13 +53,13 @@ export function applyTurnResponse(
   // it: the reconciliation in the merge skips rows still in flight, so the
   // copy was appended beside the optimistic pair. Filling the pair would show
   // the turn twice. The copy IS this turn, so the pair adopts its identity.
-  const copies = backendCopiesOfTurn(allRows, ids, response.turn_number);
+  const copies = backendCopiesOfTurn(allRows, ids, response);
   const rows = copies.size === 0
     ? allRows
     : allRows.filter((row) => ![...copies.values()].includes(row));
   const adopt = (slot: 'question' | 'response', fallback: Partial<OptimisticConversationItem>) => {
     const copy = copies.get(slot);
-    return copy ? { id: copy.id, originalId: copy.id, [slot]: copy[slot] } : fallback;
+    return copy ? { id: copy.id, originalId: copy.id, position: copy.position, [slot]: copy[slot] } : fallback;
   };
 
   // `TurnResponse.investigation_turn` shipped in contract 2.7.0 and the per-row
@@ -79,7 +80,7 @@ export function applyTurnResponse(
     : null;
   const processed = response.attachments_processed ?? [];
 
-  return rows.map((item): OptimisticConversationItem => {
+  return inServerOrder(rows.map((item): OptimisticConversationItem => {
     if (item.id === ids.user) {
       return {
         ...item,
@@ -119,26 +120,26 @@ export function applyTurnResponse(
       };
     }
     return item;
-  });
+  }));
 }
 
 /**
- * The rows a delta fetch already brought in for the turn `turn` (the
- * response's own number, not the client's prediction), keyed by the slot of
+ * The rows a delta fetch already brought in for the turn of `response` (its
+ * own number, not the client's prediction), keyed by the slot of
  * the optimistic row each one duplicates.
  *
  * Only committed rows with a backend id qualify that arrived AFTER the turn
  * was sent (`presentAtSend`), and only in a slot whose optimistic row is
  * present to take it over. A turn commits atomically (#1882), so a genuine
  * copy always brings BOTH rows: the copy is adopted only when each slot has
- * exactly one candidate, and otherwise nothing changes — the duplicate stays
- * rather than a row of another turn being swallowed. A notice shares a turn
+ * one candidate, or one with the very text, and otherwise nothing changes — the
+ * duplicate stays rather than a row of another turn being swallowed. A notice shares a turn
  * with its exchange but never a slot, so it is untouched.
  */
 function backendCopiesOfTurn(
   rows: readonly OptimisticConversationItem[],
   ids: TurnRowIds,
-  turn: number
+  { turn_number: turn, agent_response: answer }: TurnResponse
 ): Map<'question' | 'response', OptimisticConversationItem> {
   const present = new Set(rows.map((row) => row.id));
   const candidates = new Map<'question' | 'response', OptimisticConversationItem[]>();
@@ -151,14 +152,13 @@ function backendCopiesOfTurn(
     if (!present.has(slot === 'question' ? ids.user : ids.assistant)) continue;
     candidates.set(slot, [...(candidates.get(slot) ?? []), row]);
   }
-  const question = candidates.get('question') ?? [];
-  const reply = candidates.get('response') ?? [];
-  const copies = new Map<'question' | 'response', OptimisticConversationItem>();
-  if (question.length === 1 && reply.length === 1) {
-    copies.set('question', question[0]);
-    copies.set('response', reply[0]);
-  }
-  return copies;
+  const copyOf = (slot: 'question' | 'response', text: string | undefined) => {
+    const found = candidates.get(slot) ?? [];
+    return found.length === 1 ? found[0] : found.find((row) => row[slot] === text);
+  };
+  const question = copyOf('question', rows.find((row) => row.id === ids.user)?.question);
+  const reply = copyOf('response', answer);
+  return new Map(question && reply ? [['question', question], ['response', reply]] : []);
 }
 
 /**
