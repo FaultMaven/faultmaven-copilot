@@ -159,11 +159,7 @@ export interface CopilotPanelProps {
    * read-only; neither is re-decided here.
    */
   readOnly?: boolean;
-  /**
-   * The host's word that the case it opened the panel on (`initialCase`) is archived: while
-   * that case is open the panel shows it so, whatever its own reads say. Each change has the
-   * panel read the case once; no longer said, what the panel knows itself decides.
-   */
+  /** The host's word that the case of `initialCase` is archived: shown so while it is open, whatever the panel's own reads say. Each change has it read once. */
   archived?: boolean;
   /** "Open the record" calls this and nothing else; without it, `navigation.dashboard` and then `onCaseChanged`. */
   onOpenRecord?: (caseId: string) => void;

@@ -24,11 +24,11 @@ import { inServerOrder } from '../server-order';
 import { sourcesToShow } from '../turn-sources';
 import type { StoreState } from '../store';
 import { ownedStorage, writingFor } from '../../owned-storage';
-import { CURRENT_CASE_KEY, forgottenCases } from '../stored-state';
-import { CaseArchivedError, CaseNotFoundError } from '../../errors/types';
+import { CURRENT_CASE_KEY } from '../stored-state';
+import { CaseArchivedError, CaseNotFoundError, isUnlabelledNotFound } from '../../errors/types';
 import { ErrorClassifier } from '../../errors/classifier';
 import { reloadDrivenCaseList } from '../case-list-reload';
-import { forgetGoneCase, withoutServed } from '../forget-case';
+import { forgetCaseHere, withoutServed } from '../forget-case';
 import { endNewChat, endNewChatUnlessItClaimed } from '../lazy-case';
 import { nextDeletingReread } from '../../cases/deleting';
 
@@ -154,7 +154,7 @@ export interface CasesSlice {
    * (`CaseNotFoundError`: deleted elsewhere, or no longer readable by this
    * account); it also closes the case when it is the open one, raising
    * `goneCaseNotice`, and reloads the sidebar past its cache, whichever case
-   * is open (#384).
+   * is open (#384). Only a labelled one has what is stored of it forgotten.
    */
   readCaseBack: (caseId: string) => Promise<CaseReadBack>;
   /** A 409 `CASE_ARCHIVED`: marks the case and, unless `read: false`, reads its row once, after its opening's read. */
@@ -582,7 +582,6 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
       if (isOptimisticId(resolvedCaseId)) return { kind: 'unread' }; // no backend row yet
 
       const epoch = getEpoch();
-      const forgotten = forgottenCases.has(resolvedCaseId);
       try {
         // Single-case GET: always fresh, immune to list pagination (a case
         // ranked beyond the first list page would never be found there), and
@@ -593,8 +592,6 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
           log.info('Session changed during case refresh — discarding', { caseId });
           return { kind: 'unread' };
         }
-        // Asked for after it was forgotten, and there: readable again.
-        if (forgotten) forgottenCases.delete(resolvedCaseId);
 
         // A denial means "another account drives this case". A fresh row that
         // names the viewer as its driver (the case was handed back) retires it,
@@ -681,7 +678,8 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
             set({ activeCase: null, hasUnsavedNewChat: false, goneCaseNotice: { caseId: resolvedCaseId } });
             void get().setActiveCaseId(null);
           }
-          forgetGoneCase(resolvedCaseId);
+          // Only the API's own word removes what is stored: an unlabelled 404 can be a proxy's while the API restarts.
+          if (!isUnlabelledNotFound(error)) forgetCaseHere(resolvedCaseId, 'gone');
           void reloadDrivenCaseList(epoch);
           return { kind: 'gone' };
         }

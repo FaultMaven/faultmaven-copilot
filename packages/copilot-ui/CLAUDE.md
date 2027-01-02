@@ -263,7 +263,7 @@ case back.
 classifier; on `CaseNotFoundError` it closes the case if it is still the open
 one (`namesCase`: by id, or an optimistic pointer the mapping resolves to it) (no case open, `hasUnsavedNewChat` false, the persisted pointer removed),
 raises `goneCaseNotice`, and reloads the sidebar through `reloadDrivenCaseList`
-whichever case is open. `CopilotPanel` turns the notice into the toast ("Case
+whichever case is open. A labelled 404 also has what is stored of the case forgotten (see Persistence). `CopilotPanel` turns the notice into the toast ("Case
 Not Found" / "This case no longer exists." / "It may have been deleted in another
 window or on another device.") and tells the host through `onCaseChanged`; the
 Dashboard's re-read meets the same 404 and shows its not-found view. Copy ruled
@@ -557,10 +557,16 @@ The keys older builds used are never read, and are removed after the hydrate. Tw
 **A case that is deleted, or found gone, is forgotten** (`forgetStoredCase`,
 `lib/state/forget-case.ts`; exported for a host that deletes one itself): it alone leaves
 the stored state, the last-open pointer and the cached list, under every id it had, and the
-page's memory. Each save leaves it out from then on (`forgottenCases`), so an answer that
-lands later puts nothing back; a row read after that which finds it ends this. A new stored
-value that says something of a case is added there. Another open page that still holds the
-case can save it again until it finds it gone.
+page's memory. Nothing else is written: the stored state is changed under the lock, for that
+case alone, and its leaving the memory starts no save (`changeUnsaved`, `store.ts`), which would put this
+page's whole memory over what another page stored. A save that waited its second already still
+comes, without the case. Only a DELETION is remembered (`deletedCases`, for the page's life and for any account):
+each later save leaves it out, so an answer that lands later stores nothing. A case found gone
+can come back and is then stored like any other; messages asked for before it was found gone can
+land after it and are stored too. Found gone here means a 404 labelled `CASE_NOT_FOUND`: an
+unlabelled one, which a proxy sends too, closes the case and keeps all that is stored. A new
+stored value that says something of a case is added there. Another open page that still holds
+the case can save it again until it finds it gone.
 
 Growth is bounded by capping the number of conversations and the messages within
 each to recent turns. That is safe because the rows that are kept keep their

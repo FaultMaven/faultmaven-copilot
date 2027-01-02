@@ -105,8 +105,8 @@ export async function readStoredState(userId: string, store: Pick<HostStore, 'ge
   return ownState((await store.get([STORED_STATE_KEY]))[STORED_STATE_KEY], userId);
 }
 
-/** The cases this page has forgotten (`forget-case.ts`), by every id it had for them: an answer that lands later is not saved. */
-export const forgottenCases = new Set<string>();
+/** The cases deleted here (`forget-case.ts`), by every id this page had for them. They never come back, for any account: an answer that lands later is not saved. */
+export const deletedCases = new Set<string>();
 
 /** `held`, by case id, without `ids`: the same object when it has none of them. */
 export const leaveOut = <T>(held: Record<string, T>, ids: ReadonlySet<string>): Record<string, T> =>
@@ -125,9 +125,9 @@ export function withoutCases(state: PanelState, ids: Set<string>): PanelState {
   };
 }
 
-/** Replace the whole of it, but for the cases forgotten here: the panel's ordinary save. */
+/** Replace the whole of it, without the cases deleted here: the panel's ordinary save. */
 export function saveStoredState(userId: string, state: PanelState): Promise<void> {
-  return ownedStorage.set({ [STORED_STATE_KEY]: named(userId, withoutCases(state, forgottenCases)) }, userId);
+  return ownedStorage.set({ [STORED_STATE_KEY]: named(userId, withoutCases(state, deletedCases)) }, userId);
 }
 
 /** What a change is given where nothing is stored for the account: given back, nothing is written. */

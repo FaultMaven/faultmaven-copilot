@@ -113,6 +113,12 @@ export function hydrateStore(stored: Pick<StoreState, (typeof PERSISTED_STATE_KE
   debouncedPersist.cancel();
   readFor = getEpoch();
 }
+/** Change the store where what is stored is changed apart from it: no change to save. A save that waits its second already still comes, with this in it. */
+export function changeUnsaved(change: (held: StoreState) => Partial<StoreState>): void {
+  const waiting = debouncedPersist.pending();
+  useAppStore.setState(change);
+  if (!waiting) debouncedPersist.cancel();
+}
 
 /** Save at once what would wait its second. Returns the last save: another one once something changed. */
 export const saveNow = () => (readFor === getEpoch() ? debouncedPersist.flush() : undefined);

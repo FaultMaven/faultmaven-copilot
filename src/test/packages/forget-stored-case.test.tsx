@@ -6,10 +6,11 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { CopilotPanel, forgetStoredCase, type InitialCase } from '@faultmaven/copilot-ui';
+import { accountSignedOut, CopilotPanel, forgetStoredCase, type InitialCase } from '@faultmaven/copilot-ui';
 import { debouncedPersist, useAppStore } from '@faultmaven/copilot-ui/lib/state/store';
-import { bumpEpoch, clearSessionEnding } from '@faultmaven/copilot-ui/lib/state/session-epoch';
-import { CURRENT_CASE_KEY, forgottenCases, STORED_STATE_KEY } from '@faultmaven/copilot-ui/lib/state/stored-state';
+import { reloadDrivenCaseList } from '@faultmaven/copilot-ui/lib/state/case-list-reload';
+import { bumpEpoch, clearSessionEnding, getEpoch } from '@faultmaven/copilot-ui/lib/state/session-epoch';
+import { CURRENT_CASE_KEY, deletedCases, STORED_STATE_KEY } from '@faultmaven/copilot-ui/lib/state/stored-state';
 import { DATA_OWNER_KEY, forgetClaim } from '@faultmaven/copilot-ui/lib/owned-storage';
 import { CASE_CACHE_VERSION } from '@faultmaven/copilot-ui/lib/cache/case-cache';
 import { idMappingManager } from '@faultmaven/copilot-ui/lib/optimistic';
@@ -62,14 +63,18 @@ let removeWebLocks: () => void;
 /** The cases the server has, and what holds its answer to a path back. */
 let server: Map<string, ReturnType<typeof caseRow>>;
 let held: Record<string, Promise<void>>;
+let signedIn = 'bob';
+/** What a 404 says that it is: a proxy's says nothing. */
+let label: Record<string, string>;
 
 const stage = (seed: Record<string, unknown>, owner = 'bob') => {
   tabs = sharedStore('localStorage', { hasCompletedFirstRun: true, [DATA_OWNER_KEY]: owner, ...seed } as never);
   setHostStore(tabs.store);
 };
-const mount = async (initialCase?: InitialCase) => {
+const mount = async (initialCase?: InitialCase, user = BOB) => {
+  signedIn = user.id;
   const stub = createStubHost();
-  const view = render(<CopilotPanel host={{ ...stub.host, store: tabs.store, session: { ...stub.host.session, user: BOB } }} initialCase={initialCase} />);
+  const view = render(<CopilotPanel host={{ ...stub.host, store: tabs.store, session: { ...stub.host.session, user } }} initialCase={initialCase} />);
   await settle();
   return view;
 };
@@ -78,7 +83,7 @@ const pageLoads = () => {
   forgetClaim();
   clearSessionEnding();
   bumpEpoch();
-  forgottenCases.clear();
+  deletedCases.clear();
   idMappingManager.clear();
   useAppStore.setState({
     initializingCapabilities: false, capabilitiesError: null, sidebarCollapsed: false, currentUser: null, activeCaseId: null, activeCase: null,
@@ -107,9 +112,10 @@ beforeEach(() => {
     clearSession: async () => undefined, onUnauthorized: async () => 'ended' as const });
   server = new Map([[GONE.case_id, GONE], [KEPT.case_id, KEPT]]);
   held = {};
+  label = { 'x-error-code': 'CASE_NOT_FOUND' };
   fetchWithTimeout.mockImplementation(async (url: string, init: RequestInit = {}) => {
     const path = new URL(url).pathname;
-    if (path === '/api/v1/sessions') return wire(200, { session_id: 's1', user_id: 'bob', client_id: 'c', status: 'active' });
+    if (path === '/api/v1/sessions') return wire(200, { session_id: 's1', user_id: signedIn, client_id: 'c', status: 'active' });
     if (path === '/api/v1/cases') {
       const cases = [...server.values()];
       await held[path];
@@ -118,7 +124,7 @@ beforeEach(() => {
     const [, id, rest] = /^\/api\/v1\/cases\/([^/]+)(.*)$/.exec(path) ?? [];
     const row = server.get(id ?? '');
     if (row && init.method === 'DELETE') { server.delete(id!); return wire(204, null); }
-    const answer = !row ? wire(404, { detail: 'Case not found' }, { 'x-error-code': 'CASE_NOT_FOUND' })
+    const answer = !row ? wire(404, { detail: 'Case not found' }, label)
       : rest === '/messages' ? wire(200, { messages: [{ message_id: `m-${id}`, role: 'user', created_at: '2026-12-01T00:00:00Z', turn_number: 1,
         content: id === GONE.case_id ? 'question of it' : 'Why is the API slow?' }], total_count: 1 })
         : wire(200, rest === '/ui' ? { case_id: id, state: row.state, title: row.title, current_turn: 1 } : row);
@@ -310,58 +316,146 @@ describe('a page that holds the case', () => {
     expect(stateIn(tabs.data())).toMatchObject({ ...OTHERS, pinnedCases: ['case-kept', 'case-new'] });
   });
 
-  it('asked for another account: this one\'s case stays, in the page and in what it saves', async () => {
+  it('asked for another account: this one\'s case stays in the page, and in what is stored', async () => {
     await opened();
+    const before = tabs.data();
     await act(() => forgetStoredCase('alice', 'case-gone'));
     expect(screen.getAllByText('question of it').length).toBeGreaterThan(0);
-    act(() => useAppStore.getState().togglePinnedCase('case-new'));
     await save();
-    expect(stateIn(tabs.data()).conversations).toHaveProperty('case-gone');
-  });
-
-  it('a case that can be read again is stored again', async () => {
-    await opened('case-kept');
-    await act(() => forgetStoredCase('bob', 'case-gone'));
-    act(() => useAppStore.getState().handleCaseSelect('case-gone'));
-    await settle();
-    await save();
-    expect(stateIn(tabs.data()).conversations).toHaveProperty('case-gone');
+    expect(tabs.data()).toEqual(before);
   });
 });
 
+/** From the case's menu in the sidebar. */
+const choose = async (item: string) => {
+  fireEvent.click(screen.getByRole('button', { name: 'Menu for The deleted one' }));
+  await act(async () => { fireEvent.click(screen.getByText(item)); });
+  await settle();
+};
+
+describe('another page of the browser stored a pin and a title of a third case meanwhile', () => {
+  const THIRD = { pinnedCases: [...BOTH.pinnedCases, 'case-third'], conversationTitles: { ...BOTH.conversationTitles, 'case-third': 'Named there' } };
+  const open = async () => {
+    stage({ ...storedState('bob', BOTH), ...list(GONE, KEPT) });
+    const view = await mount({ kind: 'existing', caseId: 'case-kept' });
+    await save();
+    tabs.put(storedState('bob', { ...BOTH, ...THIRD }));
+    return view;
+  };
+  const bothAreThere = () => {
+    expect(stored()).not.toMatch(OF_IT);
+    expect(stateIn(tabs.data())).toMatchObject({ ...OTHERS, pinnedCases: ['case-kept', 'case-third'],
+      conversationTitles: { 'case-kept': 'Of the other', 'case-third': 'Named there' } });
+  };
+
+  it('a delete in the sidebar of this one: both are still there', async () => {
+    await open();
+    await choose('Delete');
+    await save();
+    bothAreThere();
+  });
+
+  it('forgetStoredCase on this one, whose panel was closed: both are still there', async () => {
+    (await open()).unmount();
+    await forgetStoredCase('bob', 'case-gone');
+    await save();
+    bothAreThere();
+  });
+
+  it.each([['a delete in the sidebar', () => choose('Delete')], ['forgetStoredCase', () => act(() => forgetStoredCase('bob', 'case-gone'))]])(
+    'a change of this page waits for its second, then %s: nothing but the case changes, and that change is stored in its time', async (_how, forget) => {
+      await open();
+      act(() => useAppStore.getState().togglePinnedCase('case-own'));
+      await forget();
+      bothAreThere();
+      await save(); // This page's ordinary save, which replaces the whole.
+      expect(stored()).not.toMatch(OF_IT);
+      expect(stateIn(tabs.data())).toMatchObject({ ...OTHERS, pinnedCases: ['case-kept', 'case-own'] });
+    });
+});
+
 describe('the package itself', () => {
-  const remove = async () => {
+  const findsItGone = async () => {
+    server.delete('case-gone');
+    stage({ ...storedState('bob', BOTH), ...openCase('bob', 'case-gone'), ...list(GONE, KEPT) });
+    const view = await mount();
+    expect(screen.getByText('This case no longer exists.')).toBeInTheDocument();
+    return view;
+  };
+  /** Pinned from the sidebar, and still so when the page is loaded again. */
+  const canBePinned = async (view: ReturnType<typeof render>, user: HostUser) => {
+    await choose('Pin');
+    await save();
+    expect(stateIn(tabs.data())).toMatchObject({ owner: user.id, pinnedCases: expect.arrayContaining(['case-gone']) });
+    view.unmount();
+    pageLoads();
+    await mount(undefined, user);
     fireEvent.click(screen.getByRole('button', { name: 'Menu for The deleted one' }));
-    await act(async () => { fireEvent.click(screen.getByText('Delete')); });
-    await settle();
+    expect(screen.getByText('Unpin')).toBeInTheDocument();
   };
 
   it('a delete in the sidebar: nothing of the case is stored, and the others are whole', async () => {
     stage({ ...storedState('bob', BOTH), ...openCase('bob', 'case-gone'), ...list(GONE, KEPT) });
     await mount();
-    await remove();
+    await choose('Delete');
     await save();
     expect(stored()).not.toMatch(OF_IT);
     othersAreWhole();
     expect(tabs.data()).toMatchObject(openCase('bob', 'case-kept')); // The next one is opened.
   });
 
+  it('a delete in the sidebar while its messages are on their way: they are not stored', async () => {
+    let answer = () => {};
+    held['/api/v1/cases/case-gone/messages'] = new Promise((resolve) => { answer = resolve; });
+    stage({ ...storedState('bob', BOTH), ...list(GONE, KEPT) });
+    await mount({ kind: 'existing', caseId: 'case-gone' });
+    await choose('Delete');
+    await act(async () => { answer(); });
+    await settle();
+    await save();
+    expect(stored()).not.toMatch(OF_IT);
+    othersAreWhole();
+  });
+
   it('the last case deleted while it is open: it is not opened again after a reload', async () => {
     server.delete('case-kept');
     stage({ ...storedState('bob', BOTH), ...openCase('bob', 'case-gone') });
     await mount();
-    await remove();
+    await choose('Delete');
     expect(screen.getByRole('form', { name: 'Message Input' })).toBeInTheDocument(); // A new chat.
     expect(tabs.data()).not.toHaveProperty(CURRENT_CASE_KEY);
   });
 
   it('a case found gone as it is opened: nothing of it is stored', async () => {
-    server.delete('case-gone');
-    stage({ ...storedState('bob', BOTH), ...openCase('bob', 'case-gone'), ...list(GONE, KEPT) });
-    await mount();
-    expect(screen.getByText('This case no longer exists.')).toBeInTheDocument();
+    await findsItGone();
     await save();
     expect(stored()).not.toMatch(OF_IT);
     othersAreWhole();
+  });
+
+  it('a 404 that the API did not label: the case is closed, and all of it is still stored and in the page', async () => {
+    label = {};
+    await findsItGone();
+    expect(screen.queryByText('question of it')).toBeNull();
+    act(() => useAppStore.getState().togglePinnedCase('case-own'));
+    await save();
+    expect(stateIn(tabs.data())).toMatchObject({ ...BOTH, pinnedCases: [...BOTH.pinnedCases, 'case-own'], idMappings: expect.anything() });
+  });
+
+  it('found gone and then listed again: it can be pinned without being opened, for good', async () => {
+    const view = await findsItGone();
+    server.set('case-gone', GONE);
+    await act(() => reloadDrivenCaseList(getEpoch()));
+    await settle();
+    await canBePinned(view, BOB);
+  });
+
+  it('found gone by one account, which signs out: the next one, who can read it, pins it for good', async () => {
+    (await findsItGone()).unmount();
+    act(() => accountSignedOut('bob'));
+    await settle();
+    server.set('case-gone', GONE);
+    const alice = { ...BOB, id: 'alice', username: 'alice' };
+    await canBePinned(await mount(undefined, alice), alice);
   });
 });

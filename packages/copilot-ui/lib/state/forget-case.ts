@@ -1,13 +1,11 @@
-/**
- * Forget one case of an account: it was deleted, or cannot be read any more.
- */
+/** Forget one case of an account: it was deleted, or is found gone. */
 import { caseCacheManager } from '../cache/case-cache';
 import { idMappingManager, pendingOpsManager } from '../optimistic';
 import { ownedStorage, writingFor } from '../owned-storage';
 import { createLogger } from '../utils/logger';
 import { isCommittedMessage } from '../utils/memory-manager';
-import { useAppStore } from './store';
-import { changeStoredState, CURRENT_CASE_KEY, FORMER_STATE_KEYS, forgottenCases, leaveOut, NOTHING_STORED, withoutCases, type PanelState } from './stored-state';
+import { changeUnsaved } from './store';
+import { changeStoredState, CURRENT_CASE_KEY, deletedCases, FORMER_STATE_KEYS, leaveOut, NOTHING_STORED, withoutCases, type PanelState } from './stored-state';
 
 const log = createLogger('ForgetCase');
 
@@ -19,34 +17,22 @@ export function withoutServed(conversations: PanelState['conversations'], ids: R
   return { ...left, ...Object.fromEntries(unsent.filter(([, rows]) => rows.length > 0)) };
 }
 
-/** Out of what this page holds and would save. The open case is closed, as one found gone is. */
-function forgetInMemory(caseId: string, ids: Set<string>): void {
-  for (const [optimistic, real] of idMappingManager.getState().optimisticToReal) if (real === caseId) ids.add(optimistic);
-  for (const id of ids) {
-    forgottenCases.add(id);
-    idMappingManager.removeMapping(id);
+/** This case out of this page's memory, if it is `userId`'s, and out of what is stored for them: nothing else is written. Only one `deleted` is left out of later saves. */
+async function forget(userId: string, caseId: string, deleted: boolean): Promise<void> {
+  const ids = new Set([caseId, ...[...idMappingManager.getState().optimisticToReal].flatMap(([id, real]) => (real === caseId ? [id] : []))]);
+  if (deleted) ids.forEach((id) => deletedCases.add(id));
+  if (writingFor() === userId) {
+    ids.forEach((id) => idMappingManager.removeMapping(id));
+    pendingOpsManager.setCaseArchived(caseId, false);
+    changeUnsaved((held) => ({
+      conversations: withoutServed(held.conversations, ids),
+      conversationTitles: leaveOut(held.conversationTitles, ids),
+      titleSources: leaveOut(held.titleSources, ids),
+      pinnedCases: new Set([...held.pinnedCases].filter((id) => !ids.has(id))),
+      // The open case is closed, as one found gone is.
+      ...([held.activeCaseId, held.activeCase?.case_id].some((id) => id && ids.has(id)) && { activeCaseId: null, activeCase: null }),
+    }));
   }
-  pendingOpsManager.setCaseArchived(caseId, false);
-  // What does not hold the case stays the same object: a page that has not read what is stored must save nothing.
-  useAppStore.setState((held) => ({
-    conversations: withoutServed(held.conversations, ids),
-    conversationTitles: leaveOut(held.conversationTitles, ids),
-    titleSources: leaveOut(held.titleSources, ids),
-    ...([...held.pinnedCases].some((id) => ids.has(id)) && { pinnedCases: new Set([...held.pinnedCases].filter((id) => !ids.has(id))) }),
-    ...([held.activeCaseId, held.activeCase?.case_id].some((id) => id && ids.has(id)) && { activeCaseId: null, activeCase: null }),
-  }));
-}
-
-/**
- * For a host, after it deleted `caseId` (the server's id): remove that case, and no other,
- * from what the package stores for `userId`, and from this page's memory if it is theirs.
- * It needs `setHostStore`, and neither a panel nor a claim. Where the stored data is another
- * account's it does nothing. Rejects when something could not be removed. Another open page
- * that still holds the case can save it again, until it finds the case gone itself.
- */
-export async function forgetStoredCase(userId: string, caseId: string): Promise<void> {
-  const ids = new Set([caseId]);
-  if (writingFor() === userId) forgetInMemory(caseId, ids);
   // Each takes its turn of the lock, in this order: behind a save that waits for it already.
   await Promise.all([
     changeStoredState(userId, (held) => (held === NOTHING_STORED ? held : withoutCases(held, ids))),
@@ -59,8 +45,17 @@ export async function forgetStoredCase(userId: string, caseId: string): Promise<
   ]);
 }
 
-/** The package's own: a case the user deleted here, or that a read found gone. */
-export function forgetGoneCase(caseId: string): void {
+/**
+ * For a host, after it deleted `caseId` (the server's id): remove that case, and no other, from
+ * what the package stores for `userId`, and from this page's memory and later saves. It needs
+ * `setHostStore`, and neither a panel nor a claim. Where the stored data is another account's
+ * it removes nothing. Rejects when something could not be removed. Another open page that still
+ * holds the case can save it again, until it finds the case gone itself.
+ */
+export const forgetStoredCase = (userId: string, caseId: string): Promise<void> => forget(userId, caseId, true);
+
+/** The package's own: a case the user deleted here, or one found gone, which can come back and is then stored like any other. */
+export function forgetCaseHere(caseId: string, how: 'deleted' | 'gone'): void {
   const userId = writingFor();
-  if (userId) forgetStoredCase(userId, caseId).catch((error) => log.warn('Could not remove a case that is gone from what is stored', { caseId, error }));
+  if (userId) forget(userId, caseId, how === 'deleted').catch((error) => log.warn('Could not remove a case from what is stored', { caseId, how, error }));
 }

@@ -76,7 +76,7 @@ export type { ApiTransport } from './lib/api/transport';
 
 /** The host's word that an account has signed out, with or without a panel mounted. */
 export { accountSignedOut } from './lib/state/store';
-/** For a host that deleted a case: nothing of it stays stored in this browser, and every other case does. */
+/** For a host that deleted a case: takes it, and no other, out of what is stored for the account and out of this page's later saves. */
 export { forgetStoredCase } from './lib/state/forget-case';
 
 /**

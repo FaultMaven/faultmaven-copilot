@@ -37,12 +37,12 @@ export interface DebounceOptions {
  *
  * @param func - The function to debounce
  * @param options - Debounce configuration
- * @returns Debounced function with cancel method
+ * @returns Debounced function with cancel, flush and pending (a call waits) methods
  */
 export function debounce<T extends (...args: any[]) => any>(
   func: T,
   options: DebounceOptions
-): DebounceFunction<T> & { cancel: () => void; flush: () => ReturnType<T> | undefined } {
+): DebounceFunction<T> & { cancel: () => void; flush: () => ReturnType<T> | undefined; pending: () => boolean } {
   const { wait, leading = false, maxWait } = options;
 
   let timeoutId: ReturnType<typeof setTimeout> | null = null;
@@ -175,6 +175,7 @@ export function debounce<T extends (...args: any[]) => any>(
 
   debounced.cancel = cancel;
   debounced.flush = flush;
+  debounced.pending = () => lastArgs !== null;
 
-  return debounced as DebounceFunction<T> & { cancel: () => void; flush: () => ReturnType<T> | undefined };
+  return debounced as DebounceFunction<T> & { cancel: () => void; flush: () => ReturnType<T> | undefined; pending: () => boolean };
 }

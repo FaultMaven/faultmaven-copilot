@@ -120,7 +120,6 @@ beforeEach(() => {
       return wire(200, { session_id: 's-new', user_id: user, client_id: JSON.parse(init!.body!).client_id, status: 'active' });
     }
     if (path.endsWith('/messages')) return wire(200, { messages: [], total_count: 0 });
-    if (path === '/api/v1/cases/case-a') return wire(200, { ...ROW, title: 'Case A' }); // Found gone, it would be forgotten.
     return wire(404, { detail: 'not here' });
   });
   useAppStore.setState({
