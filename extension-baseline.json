@@ -27,7 +27,7 @@
   },
   "package": {
     "fileCount": 125,
-    "sha256": "3fafb28fb3aee81de3a514c024396a0e73c3ee05cc046fa84eb0da2979a46fa5"
+    "sha256": "f6b7d840d209942fbd8990df1cc0e82c98404b8be7c48fc1a386f3ab9828a7f1"
   },
   "iconSources": {
     "fileCount": 8,
@@ -175,7 +175,7 @@
     "chunks/requirementDiagram-EQYSW5RA-BjWhy9UX.js": "e63b2fb1cc1817070ea643cb9fd716cdca3c7810fc9c3387dcb35e6c94d8daf4",
     "chunks/sankeyDiagram-SY24JHO5-B2am4vfq.js": "719c2bd4b83647f461bfa819f3b7288bf2a28b20af1ba041625d323d6ac00ce3",
     "chunks/sequenceDiagram-BLEHNHQU-nVYcA_-k.js": "eacd4ae54e7f149ead6470890d7b8207a74b93c0d17b9b9bfada02d03d50c2e2",
-    "chunks/sidepanel_manual-BWTpjIQ4.js": "6515a7cccec0a95ebf55331eaac134ca25c5cb8ab00452a91a9a423544807431",
+    "chunks/sidepanel_manual-DoKowNDF.js": "84eb113f98f4480be4d0d5ea0cf62864b53b0e532da468c0e98412b8d9b3c2ec",
     "chunks/sizeCapture-INFHLROL-B4rZhroe.js": "bd327d037760c87588302f8034b8f7f9e584ec755a0caa81c5ed6bf705e79fd8",
     "chunks/stateDiagram-v2-A6IESKWZ-DVGOQ4f1.js": "fd95cdbe5ee54204c2e7a5192f6118836db332d50a916cf9a696e7f99e0dc315",
     "chunks/swimlanes-B3ENRKFQ-BChJIcQE.js": "d3cd5a1a7664175d5ba63f6386199909fd38fcc6004e04210215c3f2320a2a76",
@@ -198,6 +198,6 @@
     "icon/square-transparent.svg": "504f459953845d3846d2af4f40d7e4b745e68858fb92b62734077d82f3fce3d1",
     "manifest.json": "cc24db6c5e8aea58a0db278b38b99619f1096f3d11e0a41b19c440dc8a7a66fd",
     "options.html": "f311cf720c9f832b9e42f14428ebee60061d498a324ebe8b7005d9298d485fa6",
-    "sidepanel_manual.html": "23686202db7b79bb07a3482b9f1a7bef6ca3166742545342923dc63a7a263c8a"
+    "sidepanel_manual.html": "86854b38da54271e311e57d34b8fad9d31491e97575dac632e09457fb6aace83"
   }
 }
