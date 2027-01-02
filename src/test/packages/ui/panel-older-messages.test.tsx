@@ -40,11 +40,11 @@ const say = (content: string) => transcript.push({
   message_id: `m${transcript.length + 1}`, role: transcript.length % 2 ? 'assistant' : 'user', content,
   created_at: '2026-09-01T08:00:00Z', turn_number: Math.floor(transcript.length / 2) + 1 });
 const grow = (count: number) => { while (transcript.length < count) say(`line ${transcript.length + 1}.`); };
-/** As the store keeps the first `count` of them; `places: false`, as it did before rows had a position. */
-const stored = (rows: Message[], version: number = CONVERSATION_CACHE_VERSION, places = true) => Object.assign(host.data, {
-  [CONVERSATION_CACHE_VERSION_KEY]: version,
+/** These of them, as the store keeps them. */
+const stored = (rows: Message[]) => Object.assign(host.data, {
+  [CONVERSATION_CACHE_VERSION_KEY]: CONVERSATION_CACHE_VERSION,
   conversations: { [CASE]: rows.map((m) => ({ id: m.message_id, [m.role === 'user' ? 'question' : 'response']: m.content,
-    timestamp: m.created_at, turn_number: m.turn_number, ...(places ? { position: transcript.indexOf(m) } : {}) })) },
+    timestamp: m.created_at, turn_number: m.turn_number, position: transcript.indexOf(m) })) },
 });
 /** The numbers of the lines on the page, in order. */
 const lines = () => [...(document.body.textContent ?? '').matchAll(/line (\d+)\./g)].map((m) => Number(m[1]));
@@ -161,9 +161,42 @@ describe('a question answered before the case\'s messages have arrived', () => {
   });
 });
 
-it('a conversation that an earlier version stored without its start has it again', async () => {
+it('a conversation cut for length, and opened by the host before its stored copy is read: its start does not come back', async () => {
   grow(10);
-  stored(transcript.slice(8), 5, false);
-  await mount(true);
-  await whole(10);
+  stored(transcript.slice(4));
+  grow(12);
+  const land = hold();
+  await mount();
+  expect(lines()).toEqual([5, 6, 7, 8, 9, 10]);
+  await land();
+  for (let openings = 0; openings < 3; openings++) {
+    expect(lines()).toEqual([5, 6, 7, 8, 9, 10, 11, 12]);
+    await reopen();
+  }
+  expect(asked).toEqual([0, 11, 11, 11]);
+});
+
+describe('a conversation that the version before this stored without its start', () => {
+  /** As that version stored lines 9 and 10 of its own turn. */
+  const own = { timestamp: '2026-09-01T08:01:00Z', turn_number: 5, investigation_turn: null, error: false, optimistic: false, loading: false, failed: false };
+  const question = { ...own, id: 'm9', originalId: 'm9', question: 'line 9.', response: '', attachments: [{ filename: 'disk.log' }] };
+  const answer = { ...own, id: 'm10', originalId: 'm10', question: '', response: 'line 10.', suggestedActions: [{ type: 'DECIDE', label: 'Grow the volume', payload: 'Grow it.' }] };
+  const keep = (...rows: object[]) => Object.assign(host.data, { [CONVERSATION_CACHE_VERSION_KEY]: 5, conversations: { [CASE]: rows } });
+
+  it.each([
+    ['opened as the last case', true, [question, answer]],
+    ['opened by the host', false, [question, answer]],
+    ['its turn not read back yet', true, [{ ...question, id: 'opt_msg_1' }, { ...answer, id: 'opt_msg_2' }]],
+  ])('%s: it has every message again, and keeps its suggestion and its file', async (_how, last, rows) => {
+    grow(10);
+    keep(...rows);
+    const land = hold();
+    await mount(last);
+    expect(lines()).toEqual([9, 10]);
+    await land();
+    await whole(10);
+    expect(screen.getByText('Grow the volume')).toBeInTheDocument();
+    expect(screen.getByText(/disk\.log/)).toBeInTheDocument();
+    expect(asked).toEqual([0, 9, 9, 9]);
+  });
 });

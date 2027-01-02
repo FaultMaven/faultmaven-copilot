@@ -31,12 +31,13 @@
  *    carries a backend id and dedups by id forever after. The reconciliation is
  *    a one-time repair per row, not a permanent compensation.
  *
- * Ambiguity is refused rather than guessed: if a `(turn, slot)` key has more
- * than one local candidate, or the answer more than one row not held yet (a
- * case's `initial_message` is stamped turn 1, as its first turn is), no adoption
- * happens for it and the caller's normal append path runs. That leaves the
- * duplicate for that one row, which is strictly better than adopting an id onto
- * the wrong turn and losing what the user said.
+ * More than one candidate for a `(turn, slot)`, on either side (a case's
+ * `initial_message` is stamped turn 1, as its first turn is): the text decides,
+ * and equal texts are taken one each, in order. A row whose text none of them
+ * has is not guessed at: no adoption happens for it and the caller's normal
+ * append path runs. That leaves a duplicate, where `inServerOrder` says, which
+ * is strictly better than adopting an id onto the wrong turn and losing what the
+ * user said.
  */
 
 import type { OptimisticConversationItem } from '../optimistic';
@@ -108,19 +109,21 @@ export function reconcileOptimisticIds(
   // A row already present by id is the dedup's to handle: nothing to reconcile.
   const arrived = byTurnAndSlot(incoming.filter((row) => !existingIds.has(row.id)));
 
-  // localId -> the backend row that claims it, and the slot they matched on. A
-  // key holding more than one row on either side is ambiguous and is left alone
-  // rather than resolved by position — see the module comment.
+  // localId -> the backend row that claims it, and the slot they matched on.
   const claims = new Map<
     string,
     { row: OptimisticConversationItem; slot: MessageSlot }
   >();
-  for (const [key, [target, ...others]] of local) {
-    const [row, ...more] = arrived.get(key) ?? [];
-    const slot = row && slotOf(row);
-    if (!slot || others.length > 0 || more.length > 0) continue;
-    claims.set(target.id, { row, slot });
-    adopted.add(row.id);
+  for (const [key, targets] of local) {
+    const copies = arrived.get(key) ?? [];
+    const only = targets.length === 1 && copies.length === 1;
+    for (const target of targets) {
+      const slot = slotOf(target)!;
+      const row = copies.find((copy) => !adopted.has(copy.id) && (only || copy[slot] === target[slot]));
+      if (!row) continue;
+      claims.set(target.id, { row, slot });
+      adopted.add(row.id);
+    }
   }
 
   if (claims.size === 0) return { rows: existing, adopted };

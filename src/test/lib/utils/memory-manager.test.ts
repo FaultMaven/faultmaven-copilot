@@ -42,8 +42,8 @@ describe('MemoryManager', () => {
     });
 
     it('caps a long conversation to the most-recent messages, trimming from the head', () => {
-      // A most-recent SUFFIX is safe: the delta fetch reads from its last row, so the
-      // trimmed head is not asked for on re-open.
+      // A most-recent SUFFIX is safe: the delta fetch leaves out what stands before
+      // its first row, so the trimmed head does not come back on re-open.
       const manager = new MemoryManager({ maxMessagesPerConversation: 4 });
       // 5 turns, one message each (turn N -> mN).
       const many = Array.from({ length: 10 }).map((_, i) =>

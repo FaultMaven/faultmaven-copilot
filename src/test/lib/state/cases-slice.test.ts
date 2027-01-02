@@ -506,7 +506,7 @@ describe('cases-slice', () => {
 
     it.each([
       ['as many', six, ['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8']],
-      ['more, a turn having come in meanwhile', [...six, { id: 'n7', question: 'mine', turn_number: 4 }, { id: 'n8', notice: 'done', turn_number: 4 }], ['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8', 'n7', 'n8']],
+      ['more, a turn having come in meanwhile', [...six, { id: 'n7', question: 'mine', turn_number: 5 }, { id: 'n8', notice: 'done', turn_number: 5 }], ['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8', 'n7', 'n8']],
     ])('rows held: %s: merged, one request', async (_what, held, order) => {
       const first = request();
       hold(...six);

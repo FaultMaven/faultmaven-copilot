@@ -57,9 +57,11 @@ export type StoreState = AppSlice & AuthSlice & SessionSlice & CasesSlice & Pend
  *
  * A version mismatch discards the cached conversations at hydrate
  * (`useDataRecovery`), so each case reopens at offset 0 and re-reads the whole
- * list — notices included, in backend order, with backend message_ids. Nothing
- * is lost: committed messages all live on the backend (transient ones are never
- * persisted), and titles, pins and id-mappings are untouched. Re-merging into a
+ * list — notices included, in backend order, with backend message_ids. No message
+ * is lost: committed ones all live on the backend (transient ones are never
+ * persisted), and titles, pins and id-mappings are untouched. What `/messages`
+ * does not carry is: the last answer's suggestions, and the chips of the user's
+ * own files. So bump it only for what reading the conversation again cannot repair. Re-merging into a
  * cache written by an older build was the alternative and is worse: a recovered
  * mid-list row would append at the END, out of order.
  *
@@ -69,14 +71,14 @@ export type StoreState = AppSlice & AuthSlice & SessionSlice & CasesSlice & Pend
  * without the bump a conversation loaded before this build never shows its
  * runbooks, while the same case on a fresh device does.
  *
- * v6 (faultmaven#3689) discards caches written before rows carried their
- * `position`, among them those that had lost their older messages.
+ * `position` (faultmaven#3689) needed no bump: with no row that has one, the whole
+ * conversation is read and gives each its own, and lost messages come back with it.
  *
  * Bump this whenever a change alters WHICH backend rows reach the store, what
  * the store may assume about the rows it already holds, or which fields a row
  * read from the backend carries: the delta fetch goes back for none of them.
  */
-export const CONVERSATION_CACHE_VERSION = 6;
+export const CONVERSATION_CACHE_VERSION = 5;
 
 /** Storage key holding {@link CONVERSATION_CACHE_VERSION} for the persisted map. */
 export const CONVERSATION_CACHE_VERSION_KEY = 'conversationCacheVersion';

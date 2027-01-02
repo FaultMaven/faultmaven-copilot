@@ -230,12 +230,6 @@ describe('CONVERSATION_CACHE_VERSION', () => {
     expect(CONVERSATION_CACHE_VERSION).toBeGreaterThan(4);
   });
 
-  it('rejects caches written before rows carried their position (faultmaven#3689)', () => {
-    // Among them are those that had lost their older messages, and nothing in
-    // such a cache says so.
-    expect(CONVERSATION_CACHE_VERSION).toBeGreaterThan(5);
-  });
-
   it('is stamped with the conversations it describes, and cleared with them', () => {
     // The version must never outlive the map it refers to: a stale stamp on an
     // absent cache would let the next build trust conversations it did not write.

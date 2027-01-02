@@ -409,15 +409,24 @@ text of the question is then the server's. An answer whose first row is not held
 at that position is not written: rows went under the request (`forgetArchived`,
 the hydrate of a second mount), or the server has a row in front (it orders by
 time, and a question has the time it was asked at). The conversation is then
-read once from 0, which is always written. `inServerOrder`
+read once from 0, which is always written, but for what stands before the first
+positioned row held: a copy cut for length stays cut, in whatever order the
+hydrate and the answer come (a host's `initialCase` is asked for before the
+hydrate). A copy with no positioned row, as builds before this stored it, does
+not say whether it was cut. It is taken as cut where the cap would cut the whole
+conversation behind its first row; else its missing head is put back.
+`inServerOrder`
 (`lib/state/server-order.ts`) is the one order, for the merge and for a turn's
-reply: positions ascending, own answered turns not read back, what is on its way;
-any other row the server never took stays behind the committed row before it.
+reply: positions ascending, own answered turns not read back, what is on its way. An
+own row whose turn was read, but which no copy could be told to be, stands in
+front of the server's answer to that turn, so the last answer (whose buttons
+work) stays the server's. Any other row the server never took stays behind the committed row before it.
 
 **Message-id reconciliation** (`lib/state/reconcile-message-ids.ts`, #213): an
 incoming backend row matching a local committed row still carrying an `opt_` id
 on **turn number AND slot** adopts that row's identity instead of appending a
-duplicate; a `(turn, slot)` with two candidates on either side is refused. **Slot matching is
+duplicate. Of several candidates, on either side, the one with the row's very
+text is taken; with none, nothing is adopted and the duplicate stays. **Slot matching is
 load-bearing** — a notice shares a turn with the exchange it landed during but
 never its slot. A committed turn takes the backend `turn_number` for the
 **user** row too, not a `highestTurn + 1` prediction.
@@ -462,12 +471,13 @@ The active-case pointer is set when a turn is SENT, never when it lands.
 
 **Cache schema.** `CONVERSATION_CACHE_VERSION` (`lib/state/store.ts`) stamps the
 persisted `conversations` map and `useDataRecovery` discards a mismatch
-(lossless: committed messages live on the backend; titles, pins and id-mappings
-untouched). **Bump it whenever a change alters which backend rows reach the
+(no message is lost: committed ones live on the backend; titles, pins and
+id-mappings are untouched. The last answer's suggestions and the chips of the
+user's own files are lost for good: `/messages` carries neither). **Bump it whenever a change alters which backend rows reach the
 store, or which fields a row read from the backend carries** — the delta fetch
 reads from the last row held, so it goes back neither for a row that an older
-build dropped nor for a new field (v4 `investigation_turn`, v5 `sources`, v6
-`position`).
+build dropped nor for a new field (v4 `investigation_turn`, v5 `sources`).
+A row without a `position` needs no bump: the read then starts at 0 and gives it one.
 
 **A copy merged while the turn was in flight** (faultmaven#1888). The
 reconciliation skips in-flight rows, so a delta fetch during a keyed turn's wait
@@ -506,8 +516,7 @@ The store persists via a debounced subscribe. Two rules:
 
 Growth is bounded by capping the number of conversations and the messages within
 each to recent turns. That is safe because the rows that are kept keep their
-`position`: the delta fetch reads from the last one, and what was cut is not
-asked for. `capConversationToRecentTurns` snaps the cut to a turn boundary.
+`position`: the delta fetch leaves out what stands before the first one. `capConversationToRecentTurns` snaps the cut to a turn boundary.
 
 ## Case titles
 

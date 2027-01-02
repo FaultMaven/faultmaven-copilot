@@ -81,8 +81,8 @@ export class MemoryManager {
    *
    * Capping a single conversation to a most-recent SUFFIX is safe because each row
    * keeps its `position` in the backend's conversation: the delta fetch on case open
-   * (`fetchConversationDelta`) reads from the last one held, so the trimmed head is
-   * neither asked for nor taken for missing.
+   * (`fetchConversationDelta`) reads from the last one held, and when it has to read
+   * from the start it leaves out what stands before the first one.
    */
   sanitizeAndCapForPersistence(
     conversations: Record<string, OptimisticConversationItem[]>,

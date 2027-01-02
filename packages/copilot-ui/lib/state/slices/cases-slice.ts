@@ -16,7 +16,7 @@ import { isOptimisticId } from '../../../lib/utils/data-integrity';
 import { caseCacheManager } from '../../../lib/cache/case-cache';
 import { getEpoch } from '../session-epoch';
 import { createLogger } from '../../../lib/utils/logger';
-import { isCommittedMessage } from '../../../lib/utils/memory-manager';
+import { isCommittedMessage, memoryManager } from '../../../lib/utils/memory-manager';
 import { selectCaseTitle } from '../case-title';
 import { messageKind } from '../message-kind';
 import { reconcileOptimisticIds } from '../reconcile-message-ids';
@@ -414,8 +414,7 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
 
       // Each row read from the server keeps its place there (`position`, faultmaven#3689). The read starts at the
       // highest one held and takes that row again, so that the answer shows whether it continues what is held: from 0
-      // when none is held. The user's own answered rows have none until they are read back here. A conversation
-      // stored without its start begins above 0, and nothing before it is asked for.
+      // when none is held. The user's own answered rows have none until they are read back here.
       const highest = (get().conversations[caseId] ?? []).reduce((max, row) => Math.max(max, row.position ?? 0), 0);
 
       // Fence the delta-fetch continuation: a logout while the fetch is in flight
@@ -511,7 +510,20 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
             return position === row.position ? row : { ...row, position };
           });
           const existingIds = new Set(existing.map((row) => row.id));
-          const fresh = incoming.filter((row) => !existingIds.has(row.id));
+          let fresh = incoming.filter((row) => !existingIds.has(row.id));
+          // A conversation stored without its start stays without it, also when it is read from 0 (the host opens
+          // the case before the stored copy is read): what stands before its first row in this answer is left out.
+          // Rows stored before they had a position do not say whether they were cut. If the cap would cut behind
+          // the first of them, they were, or would be now; else what stands before it was lost, and is put back.
+          const start = held.find((row) => row.position !== undefined);
+          if (start?.position) {
+            const from = positions.get(start.id) ?? start.position;
+            fresh = fresh.filter((row) => row.position! >= from);
+          } else if (!start) {
+            const from = Math.min(...existing.map((row) => row.position ?? Infinity));
+            const [cut] = memoryManager.capConversationToRecentTurns(inServerOrder(existing, fresh).filter(isCommittedMessage));
+            if (from <= (cut?.position ?? 0)) fresh = fresh.filter((row) => row.position! >= from);
+          }
           const merged = options.undone
             ? [...inServerOrder(existing.filter(isCommittedMessage), fresh), ...existing.filter((row) => !isCommittedMessage(row))]
             : inServerOrder(existing, fresh);

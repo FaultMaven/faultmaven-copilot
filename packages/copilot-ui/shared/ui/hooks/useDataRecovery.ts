@@ -101,12 +101,10 @@ export function useDataRecovery(
         ])) as StoredRecoveryState;
 
         // Discard conversations written by a build whose mapper admitted a
-        // different set of backend rows, or stored them without what this one
-        // needs (`CONVERSATION_CACHE_VERSION`). The delta fetch reads from the
-        // last row held, so what is missing before it would stay missing.
-        // With nothing held the whole list is read, in backend order.
-        // Cheap and lossless: committed messages all live on the backend, and
-        // titles / pins / id-mappings are untouched.
+        // different set of backend rows (`CONVERSATION_CACHE_VERSION`, which says
+        // what that loses). The delta fetch reads from the last row held, so what
+        // is missing before it would stay missing. With nothing held the whole
+        // list is read, in backend order.
         const cachedVersion = stored[CONVERSATION_CACHE_VERSION_KEY];
         if (stored.conversations && cachedVersion !== CONVERSATION_CACHE_VERSION) {
           log.info('Discarding conversation cache from an older schema', {

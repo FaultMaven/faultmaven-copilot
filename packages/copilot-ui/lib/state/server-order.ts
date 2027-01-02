@@ -6,7 +6,9 @@ import { isCommittedMessage } from '../utils/memory-manager';
  *
  *  1. rows with a `position`, ascending;
  *  2. committed rows without one: the user's own answered turns, not read back yet. What is newer than
- *     they are comes in an answer that holds their copies too;
+ *     they are comes in an answer that holds their copies too. So one whose turn was read, and that no copy
+ *     could be told to be (`reconcileOptimisticIds`), is not new: it stands in front of the server's answer
+ *     to that turn, or of the next turn, and the last answer stays the server's;
  *  3. what is on its way: the optimistic rows at the end.
  *
  * Any other row the server never took (a failed question and its answer) stays behind the committed row before it.
@@ -25,7 +27,10 @@ export function inServerOrder(
     else groups[groups.length - 1].push(row);
   }
   const [first, ...rest] = groups;
-  const place = ([row]: OptimisticConversationItem[]) => row.position ?? Number.MAX_SAFE_INTEGER;
-  rest.sort((a, b) => place(a) - place(b));
+  const placed = rest.map(([row]) => row).filter((row) => row.position !== undefined);
+  const inFrontOf = ({ turn_number: turn = Infinity }: OptimisticConversationItem) => Math.min(Number.MAX_SAFE_INTEGER, ...placed
+    .filter((row) => (row.turn_number ?? 0) > turn || (row.turn_number === turn && row.response)).map((row) => row.position! - 0.5));
+  const places = new Map(rest.map((group) => [group, group[0].position ?? inFrontOf(group[0])]));
+  rest.sort((a, b) => places.get(a)! - places.get(b)!);
   return [...first, ...rest.flat(), ...rows.slice(settled)];
 }
