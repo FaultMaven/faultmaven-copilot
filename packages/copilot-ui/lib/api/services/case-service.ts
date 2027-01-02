@@ -693,10 +693,12 @@ export async function getCaseConversation(
     const pageMessages = page.messages ?? [];
     messages.push(...pageMessages);
 
-    // Stop on a short page (last page) or once we've collected everything past
-    // the starting offset. The short-page guard also prevents an infinite loop
-    // if total_count is ever stale/larger than the real message count.
-    if (pageMessages.length < pageSize || offset + messages.length >= (page.total_count ?? 0)) {
+    // `has_more` counts the rows the page consumed: one is short without being the
+    // last when the server left out a message it cannot read. Without it, a short page
+    // ends the read, also when total_count is larger than the real message count.
+    const more = page.has_more
+      ?? (pageMessages.length === pageSize && offset + messages.length < (page.total_count ?? 0));
+    if (!more) {
       break;
     }
   }

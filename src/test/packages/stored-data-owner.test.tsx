@@ -46,7 +46,7 @@ const ALICE: HostUser = { id: 'alice', username: 'alice', roles: ['user'] };
 const BOB: HostUser = { id: 'bob', username: 'bob', roles: ['user'] };
 const ALICES = 'Disk pressure, of Alice';
 const BOBS = 'Of Bob';
-const messages = (text: string) => ({ 'case-a': [{ id: 'm1', question: text, timestamp: '2026-12-01T00:00:00Z', turn_number: 1 }] });
+const messages = (text: string) => ({ 'case-a': [{ id: 'm1', question: text, timestamp: '2026-12-01T00:00:00Z', turn_number: 1, position: 0 }] });
 /** What a session leaves stored. The case list is in the index alone. */
 const stored = (user: string, text: string) => ({
   [OWNER]: user, conversations: messages(text), conversationCacheVersion: CONVERSATION_CACHE_VERSION,
@@ -890,6 +890,7 @@ describe('a change of the panel\'s state', () => {
     let reply = () => {};
     fetchWithTimeout.mockImplementation((url: string, init?: { body?: string }) => (url.includes('/messages')
       ? new Promise((resolve) => { reply = () => resolve(wire(200, { total_count: 2, messages: [
+        { message_id: 'm1', role: 'user', content: BOBS, created_at: '2026-12-01T00:00:00Z', turn_number: 1 },
         { message_id: 'm2', role: 'assistant', content: 'It is the disk', created_at: '2026-12-01T00:01:00Z', turn_number: 1 }] })); }) : url.endsWith('/cases/case-a')
       ? wire(200, { ...ROW, user_id: 'bob', driver_id: 'bob' }) : routed(url, init)));
     const host = hostOf(BOB);

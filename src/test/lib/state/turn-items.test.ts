@@ -427,6 +427,14 @@ describe('applyTurnResponse — a backend copy of the turn already merged', () =
     expect(out.map((r) => r.id)).toEqual(['msg_u7', 'msg_a7', IDS.user, IDS.assistant]);
   });
 
+  it('takes, of two candidates for a slot, the one with the very text', () => {
+    const initial: OptimisticConversationItem = { ...copyQ, id: 'msg_initial', question: 'The case was opened with this.' };
+    const own: OptimisticConversationItem = { ...copyQ, question: 'What now?' };
+    const out = applyTurnResponse([initial, own, copyA, ...pair()], sentWith(), turn());
+    expect(out.map((r) => [r.id, r.question ?? r.response])).toEqual([
+      ['msg_initial', 'The case was opened with this.'], ['msg_u7', 'What now?'], ['msg_a7', 'Reply.']]);
+  });
+
   it('refuses an ambiguous slot, and then adopts nothing', () => {
     const second: OptimisticConversationItem = { ...copyQ, id: 'msg_u7b' };
     const out = applyTurnResponse([copyQ, second, copyA, ...pair()], sentWith(), turn());

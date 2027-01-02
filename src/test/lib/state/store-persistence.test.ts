@@ -203,9 +203,7 @@ describe('CONVERSATION_CACHE_VERSION', () => {
     // Stated as the property, not the number, because the number is not the
     // point: a v2 cache may hold a turn ALREADY duplicated by the bug #213
     // fixed, and such a cache cannot repair itself — the reconciliation skips an
-    // incoming row whose id is already present, and the inflated committed count
-    // pushes `offset` past the backend's row count, so the fetch returns an
-    // empty page and the merge never runs again. It may also hold turn numbers
+    // incoming row whose id is already present. It may also hold turn numbers
     // that were client-side PREDICTIONS, which the matcher would trust.
     //
     // If this fails because someone lowered the version, the question to answer
