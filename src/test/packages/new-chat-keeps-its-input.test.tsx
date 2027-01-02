@@ -36,6 +36,8 @@ let answers: Record<string, [number, unknown]>;
 /** The request held back until `release`. */
 let held: string;
 let release: () => Promise<void>;
+/** The same, outside `act`. */
+let lets: () => void;
 /** Waits of a second and more, run by `patiently`. */
 let waiting: Array<() => void>;
 let removeWebLocks: () => void;
@@ -89,7 +91,7 @@ beforeEach(async () => {
     const request = `${init.method ?? 'GET'} ${new URL(url).pathname}`;
     if (request === held) {
       held = '';
-      await new Promise<void>((resolve) => { release = async () => { await act(async () => resolve()); await settle(); }; });
+      await new Promise<void>((resolve) => { lets = resolve; release = async () => { await act(async () => resolve()); await settle(); }; });
     }
     const [status, body] = answers[request] ?? [404, { detail: 'not here' }];
     if (!status) throw new TypeError('Failed to fetch');
@@ -198,6 +200,36 @@ describe('a new chat whose case cannot be made', () => {
     expect(useAppStore.getState().activeCaseId).toBe('case-a');
     saysNothingOfIt(kind);
   });
+
+  // A click outside `act`, as in a browser: the box is emptied by a render of its own, one task after the reset.
+  it.each(kinds.flatMap((kind) => [[kind, 'the same tick'], [kind, 'the next task']] as const))(
+    'does not say so of its %s when the create fails in %s as another case is opened', async (kind, when) => {
+      const tab = await newChat();
+      inputs[kind].put();
+      answers['POST /api/v1/cases'] = [400, { detail: 'No' }];
+      held = 'POST /api/v1/cases';
+      await send();
+      // As in a browser, neither the storage nor the server answers in the task that asks: here, after the notice.
+      let free = () => {};
+      const later = new Promise<void>((resolve) => { free = resolve; });
+      tab.browser.at = () => later;
+      const answered = fetchWithTimeout.getMockImplementation()!;
+      fetchWithTimeout.mockImplementation(async (...request) => { await later; return answered(...request); });
+      const actEnvironment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+      actEnvironment.IS_REACT_ACT_ENVIRONMENT = false;
+      try {
+        if (when === 'the next task') setImmediate(lets);
+        screen.getByText('Another case').click();
+        if (when === 'the same tick') lets();
+        await vi.waitFor(() => screen.getByRole('alert'));
+      } finally {
+        actEnvironment.IS_REACT_ACT_ENVIRONMENT = true;
+        free();
+      }
+      await settle();
+      expect(useAppStore.getState().activeCaseId).toBe('case-a');
+      saysNothingOfIt(kind);
+    });
 
   it.each(kinds)('does not say so of its %s when that case has no message box', async (kind) => {
     await newChat();

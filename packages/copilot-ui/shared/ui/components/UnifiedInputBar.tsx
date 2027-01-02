@@ -471,10 +471,13 @@ export function UnifiedInputBar({
     setIsUploadingData(true);
     setValidationError(null);
 
+    const generation = resetGenerationRef.current;
     const payload: TurnPayload = {
       inputKept: () => {
         const now = shownRef.current;
-        return now?.file === selectedFile && now.page === capturedPageUrl && now.pastedData === pastedData;
+        // The generation too: a reset moves it before the emptied box renders.
+        return generation === resetGenerationRef.current &&
+          now?.file === selectedFile && now.page === capturedPageUrl && now.pastedData === pastedData;
       },
     };
 
