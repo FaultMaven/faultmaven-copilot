@@ -5,6 +5,7 @@ import * as api from '@faultmaven/copilot-ui/lib/api';
 import { useAppStore } from '@faultmaven/copilot-ui/lib/state/store';
 import { pendingOpsManager, OptimisticIdGenerator } from '@faultmaven/copilot-ui/lib/optimistic';
 import { createStubHost, hostWrapper } from '../support/host';
+import { claimed, openCase } from '../support/stored-state';
 import { setHostStore } from '@faultmaven/copilot-ui/lib/host-store';
 import {
   AuthenticationError,
@@ -73,6 +74,7 @@ describe('useDataUpload — error surfacing regression guard', () => {
     // storage through the host, so the bridge points at the same stub: what
     // these assert is that ONE writer wrote, not which layer called it.
     setHostStore(stub.store);
+    claimed(stub.data);
     mockShowError.mockClear();
     // The pending-ops manager is a module singleton that outlives a render, so
     // clear it (and the id counters) between tests to avoid cross-test leakage.
@@ -603,6 +605,7 @@ describe('useDataUpload — reaches storage through the host', () => {
     // storage through the host, so the bridge points at the same stub: what
     // these assert is that ONE writer wrote, not which layer called it.
     setHostStore(stub.store);
+    claimed(stub.data);
     pendingOpsManager.clear();
     OptimisticIdGenerator.resetCounters();
     useAppStore.setState({
@@ -629,8 +632,8 @@ describe('useDataUpload — reaches storage through the host', () => {
       await result.current.handleTurnSubmit({ query: 'diagnose this' });
     });
 
-    expect(stub.set).toHaveBeenCalledWith({ faultmaven_current_case: 'real-case-id' });
-    expect(stub.data.faultmaven_current_case).toBe('real-case-id');
+    expect(stub.set).toHaveBeenCalledWith(openCase('stub-user', 'real-case-id'));
+    expect(stub.data).toMatchObject(openCase('stub-user', 'real-case-id'));
   });
 });
 
@@ -676,6 +679,7 @@ describe('useDataUpload — the submitted row\'s investigation turn (#251)', () 
     vi.clearAllMocks();
     stub = createStubHost();
     setHostStore(stub.store);
+    claimed(stub.data);
     pendingOpsManager.clear();
     OptimisticIdGenerator.resetCounters();
   });
@@ -757,6 +761,7 @@ describe('useDataUpload — a submission that never reached a case says what was
     vi.clearAllMocks();
     stub = createStubHost();
     setHostStore(stub.store);
+    claimed(stub.data);
     pendingOpsManager.clear();
     OptimisticIdGenerator.resetCounters();
     useAppStore.setState({

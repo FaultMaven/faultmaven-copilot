@@ -18,6 +18,7 @@ import { setHostStore } from '@faultmaven/copilot-ui/lib/host-store';
 import { caseCacheManager } from '@faultmaven/copilot-ui/lib/cache/case-cache';
 import { getUserCases, SIDEBAR_CASE_LIST_QUERY } from '@faultmaven/copilot-ui/lib/api';
 import { createStubHost } from '../../support/host';
+import { claimed } from '../../support/stored-state';
 
 vi.mock('@faultmaven/copilot-ui/lib/utils/logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
@@ -58,6 +59,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   const stub = createStubHost();
   setHostStore(stub.store);
+  claimed(stub.data);
   setApiTransport({
     baseUrl: async () => BASE,
     accessToken: async () => 'test-token',

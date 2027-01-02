@@ -42,15 +42,14 @@ vi.mock('@faultmaven/copilot-ui/lib/state/store', () => ({
     getState: () => ({ handleCaseSelect, conversations: {} })
   },
   hydrateStore: (...a: any[]) => setState(...a),
-  saveNow: () => undefined,
-  PERSISTED_STATE_KEYS: ['conversationTitles', 'titleSources', 'conversations', 'pinnedCases'],
-  CONVERSATION_CACHE_VERSION: 2,
-  CONVERSATION_CACHE_VERSION_KEY: 'conversationCacheVersion'
+  saveNow: () => undefined
 }));
 
 import { useDataRecovery } from '@faultmaven/copilot-ui/shared/ui/hooks/useDataRecovery';
 import { setHostStore } from '@faultmaven/copilot-ui/lib/host-store';
+import { CURRENT_CASE_KEY, FORMER_STATE_KEYS, STORED_STATE_KEY } from '@faultmaven/copilot-ui/lib/state/stored-state';
 import { hostWrapper } from '../support/host';
+import { openCase, storedState } from '../support/stored-state';
 import type { HostStore, WiredHost } from '@faultmaven/copilot-ui/shared/host';
 
 // The host these tests mount. The three storage reads/writes in useDataRecovery
@@ -92,15 +91,14 @@ describe('useDataRecovery — active-case restore', () => {
     vi.clearAllMocks();
     isAuthenticated.mockResolvedValue(true);
     storageGet.mockImplementation((keys: string[]) => {
-      if (keys.includes('faultmaven_current_case')) {
-        return Promise.resolve({ faultmaven_current_case: 'case-42' });
+      if (keys.includes(CURRENT_CASE_KEY)) {
+        return Promise.resolve(openCase('u1', 'case-42'));
       }
       // hydration keys
-      return Promise.resolve({
+      return Promise.resolve(storedState('u1', {
         conversationTitles: { 'case-42': 'Prod outage' },
-        conversations: { 'case-42': [] },
-        conversationCacheVersion: 2
-      });
+        conversations: { 'case-42': [] }
+      }));
     });
   });
 
@@ -114,8 +112,8 @@ describe('useDataRecovery — active-case restore', () => {
 
   it('does not re-select when there is no persisted active case', async () => {
     storageGet.mockImplementation((keys: string[]) => {
-      if (keys.includes('faultmaven_current_case')) return Promise.resolve({});
-      return Promise.resolve({ conversations: {} });
+      if (keys.includes(CURRENT_CASE_KEY)) return Promise.resolve({});
+      return Promise.resolve(storedState('u1'));
     });
 
     renderRecovery();
@@ -138,16 +136,15 @@ describe('useDataRecovery — active-case restore', () => {
     const { bumpEpoch } = await import('@faultmaven/copilot-ui/lib/state/session-epoch');
 
     storageGet.mockImplementation((keys: string[]) => {
-      if (keys.includes('faultmaven_current_case')) {
-        return Promise.resolve({ faultmaven_current_case: 'case-42' });
+      if (keys.includes(CURRENT_CASE_KEY)) {
+        return Promise.resolve(openCase('u1', 'case-42'));
       }
       // Hydration read (runs just before the hydrate) — simulate a logout here.
       bumpEpoch();
-      return Promise.resolve({
+      return Promise.resolve(storedState('u1', {
         conversationTitles: { 'case-42': 'Prod outage' },
-        conversations: { 'case-42': [] },
-        conversationCacheVersion: 2
-      });
+        conversations: { 'case-42': [] }
+      }));
     });
 
     renderRecovery();
@@ -164,11 +161,17 @@ describe('useDataRecovery — conversation cache schema gate', () => {
     isAuthenticated.mockResolvedValue(false); // isolate the hydrate from the restore
   });
 
-  const hydrateWith = (stored: Record<string, unknown>) => {
+  /** Every write of the state's one value: a removal of it, or a set. */
+  const writes = () => [...storageRemove.mock.calls.flat(2), ...storageSet.mock.calls.flatMap(([items]) => Object.keys(items))]
+    .filter((key) => key === STORED_STATE_KEY);
+  /** What an older build stored has been removed: whatever this mount writes, it has. */
+  const settled = () => waitFor(() => expect(storageRemove).toHaveBeenCalledWith(FORMER_STATE_KEYS));
+
+  const hydrateWith = (part: Parameters<typeof storedState>[1]) => {
     storageGet.mockImplementation((keys: string[]) =>
-      keys.includes('faultmaven_current_case')
+      keys.includes(CURRENT_CASE_KEY)
         ? Promise.resolve({})
-        : Promise.resolve(stored)
+        : Promise.resolve(storedState('u1', part))
     );
     return renderRecovery();
   };
@@ -179,27 +182,27 @@ describe('useDataRecovery — conversation cache schema gate', () => {
     // runbook conversion is exactly the one whose case is still cached.
     hydrateWith({
       conversationTitles: { 'case-42': 'Prod outage' },
-      conversations: { 'case-42': [{ id: 'm1', optimistic: false }] }
-      // no conversationCacheVersion — written by a pre-v2 build
+      conversations: { 'case-42': [{ id: 'm1', optimistic: false }] },
+      pinnedCases: ['case-42'],
+      conversationCacheVersion: 1
     });
 
     await waitFor(() => expect(setState).toHaveBeenCalled());
 
     expect(setState.mock.calls[0][0].conversations).toEqual({});
-    expect(storageRemove).toHaveBeenCalledWith([
-      'conversations',
-      'conversationCacheVersion'
-    ]);
-    // Everything else survives — this discards a cache, not user data.
+    // Everything else survives — this discards a cache, not user data. And it only reads.
+    await settled();
+    expect(writes()).toEqual([]);
+    expect(setState.mock.calls[0][0].pinnedCases).toEqual(new Set(['case-42']));
     expect(setState.mock.calls[0][0].conversationTitles).toEqual({
       'case-42': 'Prod outage'
     });
   });
 
-  it('discards a cache stamped with a different version', async () => {
+  it('discards a cache with no stamp', async () => {
     hydrateWith({
       conversations: { 'case-42': [{ id: 'm1', optimistic: false }] },
-      conversationCacheVersion: 1
+      conversationCacheVersion: undefined
     });
 
     await waitFor(() => expect(setState).toHaveBeenCalled());
@@ -208,20 +211,34 @@ describe('useDataRecovery — conversation cache schema gate', () => {
 
   it('keeps a cache stamped with the current version', async () => {
     const cached = { 'case-42': [{ id: 'm1', optimistic: false }] };
-    hydrateWith({ conversations: cached, conversationCacheVersion: 2 });
+    hydrateWith({ conversations: cached });
 
     await waitFor(() => expect(setState).toHaveBeenCalled());
     expect(setState.mock.calls[0][0].conversations).toEqual(cached);
-    expect(storageRemove).not.toHaveBeenCalled();
+    await settled();
+    expect(writes()).toEqual([]);
   });
 
-  it('does not touch storage when there is no cached conversation map', async () => {
-    // A first run has no `conversations` key at all; the gate must not fire and
-    // must not write on a cold start.
-    hydrateWith({ conversationTitles: { 'case-42': 'Prod outage' } });
-
+  it('takes nothing of a first run, and writes none of the state', async () => {
+    storageGet.mockResolvedValue({});
+    renderRecovery();
     await waitFor(() => expect(setState).toHaveBeenCalled());
-    expect(storageRemove).not.toHaveBeenCalled();
+    await settled();
+    expect(setState.mock.calls[0][0]).toEqual({ conversations: {}, conversationTitles: {}, titleSources: {}, pinnedCases: new Set() });
+    expect(writes()).toEqual([]);
+  });
+
+  it.each([
+    ['another account\'s', storedState('u2', { conversationTitles: { 'case-42': 'Theirs' } })],
+    ['nobody\'s', storedState(undefined as never, { conversationTitles: { 'case-42': 'Theirs' } })],
+    ['a list', { [STORED_STATE_KEY]: [] }],
+    ['short of a field', storedState('u1', { conversationTitles: { 'case-42': 'Theirs' }, pinnedCases: undefined })],
+    ['of another shape in one', storedState('u1', { conversationTitles: { 'case-42': 'Theirs' }, idMappings: {} })]
+  ])('takes nothing of a value that is %s', async (_what, stored) => {
+    storageGet.mockResolvedValue(stored);
+    renderRecovery();
+    await waitFor(() => expect(setState).toHaveBeenCalled());
+    expect(setState.mock.calls[0][0]).toEqual({ conversations: {}, conversationTitles: {}, titleSources: {}, pinnedCases: new Set() });
   });
 });
 
@@ -232,9 +249,9 @@ describe('useDataRecovery — reaches storage through the host', () => {
     vi.clearAllMocks();
     isAuthenticated.mockResolvedValue(true);
     storageGet.mockImplementation((keys: string[]) =>
-      keys.includes('faultmaven_current_case')
-        ? Promise.resolve({ faultmaven_current_case: 'case-42' })
-        : Promise.resolve({ conversations: {}, conversationCacheVersion: 2 })
+      keys.includes(CURRENT_CASE_KEY)
+        ? Promise.resolve(openCase('u1', 'case-42'))
+        : Promise.resolve(storedState('u1'))
     );
   });
 
@@ -242,36 +259,28 @@ describe('useDataRecovery — reaches storage through the host', () => {
     renderRecovery();
 
     await waitFor(() => expect(mockPM.markSyncComplete).toHaveBeenCalled());
-    expect(storageGet).toHaveBeenCalledWith([
-      'conversationTitles',
-      'titleSources',
-      'conversations',
-      'pinnedCases',
-      'idMappings',
-      'conversationCacheVersion'
-    ]);
+    expect(storageGet).toHaveBeenCalledWith([STORED_STATE_KEY]);
   });
 
   it('reads the active-case pointer through host.store.get', async () => {
     renderRecovery();
 
     await waitFor(() => expect(handleCaseSelect).toHaveBeenCalledWith('case-42'));
-    expect(storageGet).toHaveBeenCalledWith(['faultmaven_current_case']);
+    expect(storageGet).toHaveBeenCalledWith([CURRENT_CASE_KEY]);
   });
 
-  it('discards a stale conversation cache through host.store.remove', async () => {
-    storageGet.mockImplementation((keys: string[]) =>
-      keys.includes('faultmaven_current_case')
-        ? Promise.resolve({})
-        : Promise.resolve({ conversations: { 'case-42': [{ id: 'm1' }] } })
-    );
-
+  it('removes what an older build stored through host.store.remove', async () => {
     renderRecovery();
 
-    await waitFor(() => expect(storageRemove).toHaveBeenCalled());
-    expect(storageRemove).toHaveBeenCalledWith([
-      'conversations',
-      'conversationCacheVersion'
-    ]);
+    await waitFor(() => expect(storageRemove).toHaveBeenCalledWith(FORMER_STATE_KEYS));
   });
+
+  it.each([['another account\'s', openCase('u2', 'case-42')], ['a bare id, as older builds stored it', { [CURRENT_CASE_KEY]: 'case-42' }]])(
+    'opens no case from a pointer that is %s', async (_what, pointer) => {
+      storageGet.mockImplementation((keys: string[]) => Promise.resolve(keys.includes(CURRENT_CASE_KEY) ? pointer : storedState('u1')));
+      renderRecovery();
+      await waitFor(() => expect(mockPM.markSyncComplete).toHaveBeenCalled());
+      expect(storageGet).toHaveBeenCalledWith([CURRENT_CASE_KEY]);
+      expect(handleCaseSelect).not.toHaveBeenCalled();
+    });
 });

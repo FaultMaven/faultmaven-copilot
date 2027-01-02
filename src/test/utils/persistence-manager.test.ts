@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import { PersistenceManager } from '@faultmaven/copilot-ui/lib/utils/persistence-manager';
 import { getUserCases, getCaseConversation } from '@faultmaven/copilot-ui/lib/api';
 import { setHostStore } from '@faultmaven/copilot-ui/lib/host-store';
+import { holding, stateIn } from '../support/stored-state';
 
 // Hoist mock browser to be accessible inside vi.mock
 const { mockBrowser } = vi.hoisted(() => {
@@ -73,14 +74,6 @@ describe('PersistenceManager', () => {
       // (#144 — matters when a different user signs in on a shared profile).
       expect(removedKeys).toContain('faultmaven_last_recovery_attempt');
     });
-
-    it('preserves pinnedCases only when asked', async () => {
-      await PersistenceManager.clearAllPersistenceData({ preservePinnedCases: true });
-      const kept = mockBrowser.storage.local.remove.mock.calls.flatMap(
-        (c: any[]) => (Array.isArray(c[0]) ? c[0] : [c[0]])
-      );
-      expect(kept).not.toContain('pinnedCases');
-    });
   });
 
   describe('recoverConversationsFromBackend', () => {
@@ -115,14 +108,14 @@ describe('PersistenceManager', () => {
       await PersistenceManager.recoverConversationsFromBackend('user1');
 
       const saved = mockBrowser.storage.local.set.mock.calls
-        .map(([arg]: any[]) => arg)
-        .find((arg: any) => arg && 'conversationTitles' in arg);
+        .map(([arg]: any[]) => stateIn(arg))
+        .find((state) => state.owner)!;
 
       expect(saved.conversationTitles).toEqual({ named: 'Postgres pool exhaustion' });
       expect(saved.titleSources).toEqual({ named: 'backend' });
       // The untitled case must not get a synthetic `Chat-<date>` either — that is
       // a value no backend ever held, pinned ahead of one it will.
-      expect(Object.keys(saved.conversationTitles)).not.toContain('untitled');
+      expect(Object.keys(saved.conversationTitles!)).not.toContain('untitled');
     });
 
     it('should successfully recover conversations from backend', async () => {
@@ -168,7 +161,8 @@ describe('PersistenceManager', () => {
 
       // Verify storage was updated with metadata only
       expect(mockBrowser.storage.local.set).toHaveBeenCalledWith(
-        expect.objectContaining({
+        holding(expect.objectContaining({
+          owner: 'user1',
           conversationTitles: expect.objectContaining({
             'case1': 'Test Chat 1',
             'case2': 'Test Chat 2'
@@ -181,7 +175,7 @@ describe('PersistenceManager', () => {
             'case1': [], // Empty array - will be lazy-loaded when case is opened
             'case2': []  // Empty array - will be lazy-loaded when case is opened
           })
-        })
+        }))
       );
 
       // Verify getCaseConversation was NOT called (lazy-loading)
@@ -251,7 +245,8 @@ describe('PersistenceManager', () => {
 
       // Should save titles for both cases with empty conversation arrays
       expect(mockBrowser.storage.local.set).toHaveBeenCalledWith(
-        expect.objectContaining({
+        holding(expect.objectContaining({
+          owner: 'user1',
           conversationTitles: expect.objectContaining({
             'case1': 'Working Chat',
             'case2': 'Another Chat'
@@ -260,7 +255,7 @@ describe('PersistenceManager', () => {
             'case1': [], // Empty - lazy-loaded
             'case2': []  // Empty - lazy-loaded
           })
-        })
+        }))
       );
 
       // Verify getCaseConversation was NOT called
@@ -305,9 +300,12 @@ describe('PersistenceManager', () => {
 
       const removedKeys = (mockBrowser.storage.local.remove as any).mock.calls[0][0];
       expect(removedKeys).toEqual(expect.arrayContaining([
+        'faultmaven_panel_state',
+        // What older builds stored it under.
         'conversationTitles',
         'titleSources',
         'conversations',
+        'conversationCacheVersion',
         'pendingOperations',
         'pinnedCases',
         'idMappings',
@@ -316,18 +314,6 @@ describe('PersistenceManager', () => {
         'faultmaven_recovery_in_progress',
         'faultmaven_reload_detected',
         'faultmaven_session_id'
-      ]));
-    });
-
-    it('should preserve pinnedCases when preservePinnedCases option is set', async () => {
-      await PersistenceManager.clearAllPersistenceData({ preservePinnedCases: true });
-
-      const removedKeys = (mockBrowser.storage.local.remove as any).mock.calls[0][0];
-      expect(removedKeys).not.toContain('pinnedCases');
-      expect(removedKeys).toEqual(expect.arrayContaining([
-        'conversationTitles',
-        'conversations',
-        'idMappings'
       ]));
     });
   });

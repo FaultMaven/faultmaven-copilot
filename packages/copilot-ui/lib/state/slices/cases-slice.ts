@@ -23,7 +23,8 @@ import { reconcileOptimisticIds } from '../reconcile-message-ids';
 import { inServerOrder } from '../server-order';
 import { sourcesToShow } from '../turn-sources';
 import type { StoreState } from '../store';
-import { ownedStorage } from '../../owned-storage';
+import { ownedStorage, writingFor } from '../../owned-storage';
+import { CURRENT_CASE_KEY } from '../stored-state';
 import { CaseArchivedError, CaseNotFoundError } from '../../errors/types';
 import { ErrorClassifier } from '../../errors/classifier';
 import { reloadDrivenCaseList } from '../case-list-reload';
@@ -231,6 +232,17 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
     schedule(null); // holds the case's slot synchronously: no second chain
   };
 
+  /** THE single writer of this key. It serves a reload alone, so a write that fails is logged and nobody's work fails with it. */
+  const storeOpenCase = async (caseId: string | null): Promise<void> => {
+    const owner = writingFor();
+    try {
+      if (!caseId) await ownedStorage.remove([CURRENT_CASE_KEY]);
+      else if (owner) await ownedStorage.set({ [CURRENT_CASE_KEY]: { owner, caseId } }, owner);
+    } catch (error) {
+      log.warn('Could not store which case is open', error);
+    }
+  };
+
   /** What the last opened case started: the read of its row, and the writes of its messages and pointer. */
   let opening: { caseId: string; row: Promise<unknown>; writes: Promise<unknown> } | null = null;
 
@@ -247,7 +259,7 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
       const unsent = (held ?? []).filter((item) => !isCommittedMessage(item));
       return { conversations: unsent.length > 0 ? { ...conversations, [caseId]: unsent } : conversations };
     });
-    if (get().activeCaseId === caseId) await ownedStorage.remove(['faultmaven_current_case']);
+    if (get().activeCaseId === caseId) await storeOpenCase(null);
   };
 
   return {
@@ -276,16 +288,7 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
       log.debug('Setting active case ID:', targetId);
       set({ activeCaseId: targetId });
 
-      // THE single writer of this key. It was not: three call sites in
-      // src/shared/ui set it as well, immediately after calling this, so the
-      // same pointer was written twice by two code paths — and only this one
-      // handles the clear, which those sites relied on without doing. One owner
-      // of the value, one place to look when it is wrong.
-      if (targetId) {
-        await ownedStorage.set({ faultmaven_current_case: targetId });
-      } else {
-        await ownedStorage.remove(['faultmaven_current_case']);
-      }
+      await storeOpenCase(targetId);
     },
 
     setActiveCase: (caseObj) => {

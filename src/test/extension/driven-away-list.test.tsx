@@ -28,6 +28,7 @@ import { pendingOpsManager } from '@faultmaven/copilot-ui/lib/optimistic';
 import { HostAdapterProvider } from '@faultmaven/copilot-ui/shared/host';
 import { useActiveCaseDrivenByOther } from '../../extension/useActiveCaseDriver';
 import { createStubHost } from '../support/host';
+import { claimed } from '../support/stored-state';
 
 vi.mock('@faultmaven/copilot-ui/lib/errors', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@faultmaven/copilot-ui/lib/errors')>()),
@@ -122,6 +123,7 @@ beforeEach(async () => {
   drivenBy = 'u1';
   stub = createStubHost();
   setHostStore(stub.store);
+  claimed(stub.data);
   setApiTransport({
     baseUrl: async () => BASE,
     accessToken: async () => 'test-token',

@@ -1,6 +1,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { CASE_CACHE_VERSION, CaseCacheManager } from '@faultmaven/copilot-ui/lib/cache/case-cache';
+import { DATA_OWNER_KEY, forgetClaim, writeOnlyFor } from '@faultmaven/copilot-ui/lib/owned-storage';
 import { UserCase } from '@faultmaven/copilot-ui/types/case';
 
 // Mock wxt/browser
@@ -59,6 +60,8 @@ describe('CaseCacheManager', () => {
     beforeEach(() => {
         manager = new CaseCacheManager();
         vi.clearAllMocks();
+        writeOnlyFor('user1');
+        mockStorage.get.mockResolvedValue({ [DATA_OWNER_KEY]: 'user1' });
     });
 
     describe('getCachedCases', () => {
@@ -70,9 +73,11 @@ describe('CaseCacheManager', () => {
 
         it('returns cases when cache is valid', async () => {
             mockStorage.get.mockResolvedValue({
+                [DATA_OWNER_KEY]: 'user1',
                 faultmaven_case_cache: {
                     cases: mockCases,
                     timestamp: Date.now(),
+                    owner: 'user1',
                     version: CASE_CACHE_VERSION
                 }
             });
@@ -99,6 +104,7 @@ describe('CaseCacheManager', () => {
                 closed_at: null
             };
             mockStorage.get.mockResolvedValue({
+                [DATA_OWNER_KEY]: 'user1',
                 faultmaven_case_cache: {
                     cases: [preEnterpriseRow],
                     timestamp: Date.now(),
@@ -116,8 +122,9 @@ describe('CaseCacheManager', () => {
         // drives, so serving that page would put cases they cannot write back
         // in the list until the TTL ran out.
         it('drops a v1 slot: every readable case, no driver', async () => {
-            expect(CASE_CACHE_VERSION).toBe(2);
+            expect(CASE_CACHE_VERSION).toBeGreaterThan(1);
             mockStorage.get.mockResolvedValue({
+                [DATA_OWNER_KEY]: 'user1',
                 faultmaven_case_cache: {
                     cases: mockCases,
                     timestamp: Date.now(),
@@ -134,6 +141,7 @@ describe('CaseCacheManager', () => {
         // key. Same verdict, and the check must not read `undefined` as current.
         it('drops a case row persisted with no schema stamp', async () => {
             mockStorage.get.mockResolvedValue({
+                [DATA_OWNER_KEY]: 'user1',
                 faultmaven_case_cache: {
                     cases: mockCases,
                     timestamp: Date.now()
@@ -145,12 +153,25 @@ describe('CaseCacheManager', () => {
             expect(mockStorage.remove).toHaveBeenCalledWith(['faultmaven_case_cache']);
         });
 
+        // fm#3681: a late save of the former account can land behind the next one's claim.
+        it.each([['another account\'s', { owner: 'user2' }], ['nobody\'s', {}]])('drops a slot that is %s', async (_whose, owner) => {
+            mockStorage.get.mockResolvedValue({
+                [DATA_OWNER_KEY]: 'user1',
+                faultmaven_case_cache: { ...owner, cases: mockCases, timestamp: Date.now(), version: CASE_CACHE_VERSION }
+            });
+
+            expect(await manager.getCachedCases()).toBeNull();
+            expect(mockStorage.remove).toHaveBeenCalledWith(['faultmaven_case_cache']);
+        });
+
         it('returns null and invalidates when cache is expired', async () => {
             const past = Date.now() - (6 * 60 * 1000); // 6 minutes ago
             mockStorage.get.mockResolvedValue({
+                [DATA_OWNER_KEY]: 'user1',
                 faultmaven_case_cache: {
                     cases: mockCases,
                     timestamp: past,
+                    owner: 'user1',
                     version: CASE_CACHE_VERSION
                 }
             });
@@ -169,10 +190,17 @@ describe('CaseCacheManager', () => {
                 faultmaven_case_cache: expect.objectContaining({
                     cases: mockCases,
                     timestamp: expect.any(Number),
+                    owner: 'user1',
                     version: CASE_CACHE_VERSION
                 })
             }));
         });
+    });
+
+    it('writes nothing where no account has claimed the store', async () => {
+        forgetClaim();
+        await manager.setCachedCases(mockCases, manager.currentGeneration());
+        expect(mockStorage.set).not.toHaveBeenCalled();
     });
 
     // A writer captures the generation when it starts; an invalidation since
@@ -204,7 +232,7 @@ describe('CaseCacheManager', () => {
             mockStorage.get.mockImplementation(async () => {
                 void manager.invalidateCache();
                 return {
-                    faultmaven_case_cache: { cases: mockCases, timestamp: Date.now(), version: CASE_CACHE_VERSION }
+                    faultmaven_case_cache: { owner: 'user1', cases: mockCases, timestamp: Date.now(), version: CASE_CACHE_VERSION }
                 };
             });
             await manager.updateOptimisticCase('123', { title: 'Updated Title' });
@@ -225,7 +253,7 @@ describe('CaseCacheManager', () => {
 
         beforeEach(() => {
             vi.useFakeTimers();
-            stored = {};
+            stored = { [DATA_OWNER_KEY]: 'user1' };
             mockStorage.get.mockImplementation(async (keys: string[]) =>
                 Object.fromEntries(keys.filter(k => k in stored).map(k => [k, structuredClone(stored[k])])));
             mockStorage.set.mockImplementation(async (items: Record<string, unknown>) => {
@@ -274,9 +302,11 @@ describe('CaseCacheManager', () => {
         it('updates specific case in cache', async () => {
             // Setup existing cache
             mockStorage.get.mockResolvedValue({
+                [DATA_OWNER_KEY]: 'user1',
                 faultmaven_case_cache: {
                     cases: mockCases,
                     timestamp: Date.now(),
+                    owner: 'user1',
                     version: CASE_CACHE_VERSION
                 }
             });

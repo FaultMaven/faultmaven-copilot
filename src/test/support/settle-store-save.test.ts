@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, TestRunner, vi } from 'vitest';
-import { forgetClaim } from '@faultmaven/copilot-ui/lib/owned-storage';
 import { clearSessionEnding, markSessionEnding } from '@faultmaven/copilot-ui/lib/state/session-epoch';
 import { useAppStore } from '@faultmaven/copilot-ui/lib/state/store';
 import { settleStoreSave } from './settle-store-save';
+import { claimed, stateIn } from './stored-state';
 
 const storageSet = (globalThis as any).browser.storage.local.set as ReturnType<typeof vi.fn>;
 const savedTitles = () =>
-  storageSet.mock.calls.map(([items]) => items.conversationTitles).filter(Boolean);
+  storageSet.mock.calls.map(([items]) => stateIn(items).conversationTitles).filter(Boolean);
 
 const changeStore = (title: string) =>
   useAppStore.setState({ conversationTitles: { 'case-1': title } });
@@ -17,7 +17,9 @@ describe('settling the store save when a test file ends', () => {
   beforeEach(() => {
     // Left on through the call: a file that ends under fake timers must not stall it.
     vi.useFakeTimers();
-    forgetClaim();
+    const data = {};
+    claimed(data);
+    (globalThis as any).browser.storage.local.get.mockResolvedValue(data);
     storageSet.mockClear();
     logged = vi.spyOn(console, 'debug').mockImplementation(() => {});
   });

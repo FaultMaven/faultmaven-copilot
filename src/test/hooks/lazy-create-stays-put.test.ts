@@ -19,6 +19,7 @@ import { caseCacheManager } from '@faultmaven/copilot-ui/lib/cache/case-cache';
 import { idMappingManager, pendingOpsManager, OptimisticIdGenerator } from '@faultmaven/copilot-ui/lib/optimistic';
 import { setHostStore } from '@faultmaven/copilot-ui/lib/host-store';
 import { createStubHost, hostWrapper } from '../support/host';
+import { claimed, openCase } from '../support/stored-state';
 
 vi.mock('@faultmaven/copilot-ui/lib/api', () => ({
   submitTurn: vi.fn(),
@@ -94,6 +95,7 @@ describe.each(paths)('lazy case-create completion — $name', ({ name, send }) =
     vi.clearAllMocks();
     stub = createStubHost();
     setHostStore(stub.store);
+    claimed(stub.data);
     pendingOpsManager.clear();
     idMappingManager.clear();
     OptimisticIdGenerator.resetCounters();
@@ -124,7 +126,7 @@ describe.each(paths)('lazy case-create completion — $name', ({ name, send }) =
     expect(state.activeCaseId).toBe(B);
     expect(state.activeCase?.case_id).toBe(B);
     expect(state.hasUnsavedNewChat).toBe(false);
-    expect(stub.set).not.toHaveBeenCalledWith({ faultmaven_current_case: NEW });
+    expect(stub.set).not.toHaveBeenCalledWith(openCase('stub-user', NEW));
   });
 
   it('the new case is still reconciled, its turn sent, and it reaches the sidebar', async () => {

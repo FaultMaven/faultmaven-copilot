@@ -34,31 +34,13 @@ vi.mock('@faultmaven/copilot-ui/lib/state/session-epoch', () => ({
   isSessionEnding: () => sessionEnding.value
 }));
 
-import {
-  debouncedPersist,
-  CONVERSATION_CACHE_VERSION,
-  CONVERSATION_CACHE_VERSION_KEY
-} from '@faultmaven/copilot-ui/lib/state/store';
-import {
-  OWNED_KEYS_INDEX_KEY,
-  forgetClaim,
-} from '@faultmaven/copilot-ui/lib/owned-storage';
+import { debouncedPersist } from '@faultmaven/copilot-ui/lib/state/store';
+import { CONVERSATION_CACHE_VERSION } from '@faultmaven/copilot-ui/lib/state/stored-state';
+import { forgetClaim } from '@faultmaven/copilot-ui/lib/owned-storage';
+import { claimed, stateIn, storedState } from '../../support/stored-state';
 
-/**
- * What the persist actually wrote.
- *
- * The package registers a key before it writes it, so the FIRST `set` of a page
- * is the owned-key index rather than the payload — and reading call 0 would
- * assert against `{ faultmaven_owned_keys: [...] }`, which passes any
- * `not.toHaveProperty` check while checking nothing.
- */
-const persistedPayload = (): Record<string, any> =>
-  Object.assign(
-    {},
-    ...storageSet.mock.calls
-      .map((call) => call[0] as Record<string, unknown>)
-      .filter((items) => !(OWNED_KEYS_INDEX_KEY in items)),
-  );
+/** The state as the persist wrote it. */
+const persistedState = (): Record<string, any> => stateIn(Object.assign({}, ...storageSet.mock.calls.map(([items]) => items)));
 
 // Let the debounced async persistence body run to completion.
 const drain = async () => {
@@ -84,38 +66,37 @@ beforeEach(() => {
     remove: (keys) => browser.storage.local.remove(keys),
     subscribe: () => () => {},
   });
+  const data = {};
+  claimed(data, 'u1');
+  storageGet.mockResolvedValue(data);
 });
 
 describe('store debouncedPersist', () => {
   beforeEach(() => {
     storageSet.mockClear();
     storageRemove.mockClear();
-    // Module-level: without this the second test's first write finds the key
-    // already registered and emits no index write, so the two tests would see
-    // different call sequences.
-    forgetClaim();
   });
 
   afterEach(() => {
     debouncedPersist.cancel();
   });
 
-  it('removes emptied collection keys instead of leaving stale data (regression: deleted cases must not resurvive a reload)', async () => {
+  it('writes emptied collections empty instead of leaving stale data (regression: deleted cases must not resurvive a reload)', async () => {
     debouncedPersist(emptyState());
     await drain();
 
-    expect(storageRemove).toHaveBeenCalledTimes(1);
-    const removedKeys = storageRemove.mock.calls[0][0] as string[];
-    expect(removedKeys).toEqual(
-      expect.arrayContaining([
-        'conversationTitles',
-        'titleSources',
-        'conversations'
-      ])
-    );
+    expect(stateIn(storedState('u1'))).toEqual(persistedState());
   });
 
-  it('persists non-empty collections and does not mark them for removal', async () => {
+  it('writes nothing where no account has claimed the store', async () => {
+    forgetClaim();
+    debouncedPersist({ ...emptyState(), pinnedCases: ['case-7'] });
+    await drain();
+
+    expect(storageSet).not.toHaveBeenCalled();
+  });
+
+  it('persists non-empty collections', async () => {
     debouncedPersist({
       ...emptyState(),
       conversationTitles: { 'case-1': 'My Case' },
@@ -123,18 +104,13 @@ describe('store debouncedPersist', () => {
     });
     await drain();
 
-    const saved = persistedPayload();
+    const saved = persistedState();
     expect(saved.conversationTitles).toEqual({ 'case-1': 'My Case' });
     expect(saved.conversations).toEqual({ 'case-1': [{ id: 'm1', optimistic: false }] });
-
-    const removedKeys = (storageRemove.mock.calls[0]?.[0] ?? []) as string[];
-    expect(removedKeys).not.toContain('conversations');
-    expect(removedKeys).not.toContain('conversationTitles');
   });
 
   it('never persists pendingOperations (closures cannot survive serialization)', async () => {
-    // Even when the caller passes pending operations, they must not be written or
-    // tracked for removal — the key is out of the persistence contract entirely.
+    // Even when the caller passes pending operations, they must not be written.
     debouncedPersist({
       ...emptyState(),
       conversations: { 'case-1': [{ id: 'm1', optimistic: false }] as any },
@@ -143,10 +119,9 @@ describe('store debouncedPersist', () => {
     });
     await drain();
 
-    const saved = persistedPayload();
+    const saved = persistedState();
     expect(saved).not.toHaveProperty('pendingOperations');
-    const removedKeys = (storageRemove.mock.calls[0]?.[0] ?? []) as string[];
-    expect(removedKeys).not.toContain('pendingOperations');
+    expect(saved.conversations).toHaveProperty('case-1');
   });
 
   it('strips transient (optimistic/loading/failed) messages before persisting', async () => {
@@ -163,7 +138,7 @@ describe('store debouncedPersist', () => {
     });
     await drain();
 
-    const saved = persistedPayload();
+    const saved = persistedState();
     const persistedIds = saved.conversations['case-1'].map((m: any) => m.id);
     expect(persistedIds).toEqual(['committed']);
   });
@@ -177,19 +152,16 @@ describe('store debouncedPersist', () => {
     });
     await drain();
 
-    const saved = persistedPayload();
-    // The whole conversation had nothing committed → it must not be persisted,
-    // and the (now-empty) conversations map should be marked for removal.
-    expect(saved.conversations).toBeUndefined();
-    const removedKeys = (storageRemove.mock.calls[0]?.[0] ?? []) as string[];
-    expect(removedKeys).toContain('conversations');
+    const saved = persistedState();
+    // The whole conversation had nothing committed → it must not be persisted.
+    expect(saved.conversations).toEqual({});
   });
 
   it('always persists pinnedCases as an array', async () => {
     debouncedPersist({ ...emptyState(), pinnedCases: ['case-7'] });
     await drain();
 
-    const saved = persistedPayload();
+    const saved = persistedState();
     expect(saved.pinnedCases).toEqual(['case-7']);
   });
 });
@@ -230,10 +202,10 @@ describe('CONVERSATION_CACHE_VERSION', () => {
     expect(CONVERSATION_CACHE_VERSION).toBeGreaterThan(4);
   });
 
-  it('is stamped with the conversations it describes, and cleared with them', () => {
-    // The version must never outlive the map it refers to: a stale stamp on an
-    // absent cache would let the next build trust conversations it did not write.
-    expect(CONVERSATION_CACHE_VERSION_KEY).toBe('conversationCacheVersion');
+  it('is stamped in the value that holds the conversations it describes', async () => {
+    debouncedPersist({ ...emptyState(), conversations: { 'case-1': [{ id: 'm1', optimistic: false }] as any } });
+    await drain();
+    expect(persistedState().conversationCacheVersion).toBe(CONVERSATION_CACHE_VERSION);
   });
 });
 

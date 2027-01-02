@@ -6,6 +6,7 @@ import { pendingOpsManager, OptimisticIdGenerator, idMappingManager } from '@fau
 import { useAppStore } from '@faultmaven/copilot-ui/lib/state/store';
 import { bumpEpoch } from '@faultmaven/copilot-ui/lib/state/session-epoch';
 import { createStubHost, hostWrapper } from '../support/host';
+import { claimed, openCase } from '../support/stored-state';
 import { setHostStore } from '@faultmaven/copilot-ui/lib/host-store';
 import { AuthenticationError, SessionExpiredError, SessionSwitchedError } from '@faultmaven/copilot-ui/lib/errors/types';
 
@@ -85,6 +86,7 @@ describe('useMessageSubmission', () => {
     // storage through the host, so the bridge points at the same stub: what
     // these assert is that ONE writer wrote, not which layer called it.
     setHostStore(stub.store);
+    claimed(stub.data);
     vi.clearAllMocks();
     mockShowError.mockClear();
 
@@ -568,7 +570,7 @@ describe('useMessageSubmission', () => {
       expect(addMappingSpy).not.toHaveBeenCalled();
       expect(useAppStore.getState().conversations['real-case-id']).toBeUndefined();
       expect(stub.set).not.toHaveBeenCalledWith(
-        expect.objectContaining({ faultmaven_current_case: 'real-case-id' })
+        expect.objectContaining(openCase('stub-user', 'real-case-id'))
       );
       // The turn itself is never fired for the ended session.
       expect(api.submitTurn).not.toHaveBeenCalled();
@@ -782,7 +784,7 @@ describe('useMessageSubmission', () => {
         await result.current.handleQuerySubmit('test query');
       });
 
-      expect(stub.set).toHaveBeenCalledWith({ faultmaven_current_case: 'opt_case_probe' });
+      expect(stub.set).toHaveBeenCalledWith(openCase('stub-user', 'opt_case_probe'));
     });
 
     it('writes the REAL case pointer through host.store.set once creation reconciles', async () => {
@@ -795,10 +797,10 @@ describe('useMessageSubmission', () => {
         await result.current.handleQuerySubmit('test query');
       });
 
-      expect(stub.set).toHaveBeenCalledWith({ faultmaven_current_case: 'opt_case_probe' });
-      expect(stub.set).toHaveBeenCalledWith({ faultmaven_current_case: 'real-case-id' });
+      expect(stub.set).toHaveBeenCalledWith(openCase('stub-user', 'opt_case_probe'));
+      expect(stub.set).toHaveBeenCalledWith(openCase('stub-user', 'real-case-id'));
       // The reconciled id is what survives.
-      expect(stub.data.faultmaven_current_case).toBe('real-case-id');
+      expect(stub.data).toMatchObject(openCase('stub-user', 'real-case-id'));
     });
   });
   /**

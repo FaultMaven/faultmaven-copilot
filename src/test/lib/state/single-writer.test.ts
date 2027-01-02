@@ -15,6 +15,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { setHostStore } from '@faultmaven/copilot-ui/lib/host-store';
 import { createStubHost, hostWrapper } from '../../support/host';
+import { claimed, openCase } from '../../support/stored-state';
 import { useAppStore } from '@faultmaven/copilot-ui/lib/state/store';
 import { useDataUpload } from '@faultmaven/copilot-ui/shared/ui/hooks/useDataUpload';
 import * as api from '@faultmaven/copilot-ui/lib/api';
@@ -42,6 +43,7 @@ describe('the active-case pointer has a single writer', () => {
     vi.clearAllMocks();
     stub = createStubHost();
     setHostStore(stub.store);
+    claimed(stub.data);
     pendingOpsManager.clear();
     OptimisticIdGenerator.resetCounters();
     useAppStore.setState({
@@ -60,7 +62,7 @@ describe('the active-case pointer has a single writer', () => {
 
     const writes = writesOfPointer();
     expect(writes).toHaveLength(1);
-    expect(writes[0][0]).toEqual({ [POINTER]: 'case-1' });
+    expect(writes[0][0]).toEqual(openCase('stub-user', 'case-1'));
   });
 
   it('is cleared through the same writer, which is the only one that clears', async () => {
@@ -80,6 +82,7 @@ describe('the active-case pointer has a single writer', () => {
     const hookStore = createStubHost();      // what the hooks see via useHost()
     const sliceStore = createStubHost();     // what getHostStore() answers
     setHostStore(sliceStore.store);
+    claimed(sliceStore.data);
 
     (api.createCase as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({
       case_id: 'real-case-id', title: 'Case-0625-1', state: 'inquiry',
@@ -103,9 +106,9 @@ describe('the active-case pointer has a single writer', () => {
     expect(sliceWrites.length).toBeGreaterThan(0);
     // Whatever the slice was asked to persist, it agreed with itself: the
     // lazy create's optimistic claim, then the real id (`lazy-case.ts`, #334).
-    const written = sliceWrites.map(([i]) => i[POINTER] as string);
+    const written = sliceWrites.map(([i]) => (i[POINTER] as { caseId: string }).caseId);
     expect(written.every((v) => v === 'real-case-id' || /^opt_case_/.test(v))).toBe(true);
     expect(written[written.length - 1]).toBe('real-case-id');
-    expect(sliceStore.data[POINTER]).toBe('real-case-id');
+    expect(sliceStore.data).toMatchObject(openCase('stub-user', 'real-case-id'));
   });
 });

@@ -10,18 +10,16 @@
 
 import { useEffect, useState, useRef } from 'react';
 import { PersistenceManager } from '../../../lib/utils/persistence-manager';
-import { IdMappingState, OptimisticConversationItem, idMappingManager } from '../../../lib/optimistic';
+import { IdMappingState, idMappingManager } from '../../../lib/optimistic';
 import { getEpoch } from '../../../lib/state/session-epoch';
 import { ownedStorage } from '../../../lib/owned-storage';
 import { createLogger } from '../../../lib/utils/logger';
 import {
   hydrateStore,
   saveNow,
-  useAppStore,
-  PERSISTED_STATE_KEYS,
-  CONVERSATION_CACHE_VERSION,
-  CONVERSATION_CACHE_VERSION_KEY
+  useAppStore
 } from '../../../lib/state/store';
+import { FORMER_STATE_KEYS, readCurrentCase, readStoredState } from '../../../lib/state/stored-state';
 import { isCommittedMessage, memoryManager } from '../../../lib/utils/memory-manager';
 import { useHost } from '../../host';
 
@@ -35,27 +33,6 @@ interface RecoveredData {
   idMappings?: IdMappingState;
 }
 
-/**
- * What this hook expects to find in host storage.
- *
- * `HostStore.get` answers `unknown` — a store does not know what its callers
- * persist. Stating the expected shape once here is what keeps the reads below
- * typed without an `any` at each use, and puts the assumption somewhere a
- * reviewer can see it.
- */
-interface StoredRecoveryState {
-  conversationTitles?: Record<string, string>;
-  titleSources?: Record<string, 'user' | 'backend' | 'system'>;
-  conversations?: Record<string, OptimisticConversationItem[]>;
-  pinnedCases?: string[];
-  idMappings?: {
-    optimisticToReal?: Record<string, string>;
-    realToOptimistic?: Record<string, string>;
-  };
-  /** Indexed because CONVERSATION_CACHE_VERSION_KEY is not a literal here. */
-  [key: string]: unknown;
-}
-
 interface RecoveryStatus {
   error: string | null;
 }
@@ -64,7 +41,8 @@ export function useDataRecovery(
   onDataRecovered?: (data: RecoveredData) => void,
   onError?: (message: string) => void
 ) {
-  const { store } = useHost();
+  const { store, session } = useHost();
+  const userId = session.user.id;
 
   const [recoveryStatus, setRecoveryStatus] = useState<RecoveryStatus>({
     error: null
@@ -91,50 +69,24 @@ export function useDataRecovery(
         const saved = saveNow(); // Mounted again on this page: its last save lands first.
         await saved;
         log.debug('Loading data from host storage');
-        // Read the persisted store-state keys (shared constant, kept in sync with
-        // the write side in store.ts) plus idMappings, which is persisted from
-        // idMappingManager rather than store state and so is not in that list.
-        const stored = (await store.get([
-          ...PERSISTED_STATE_KEYS,
-          'idMappings',
-          CONVERSATION_CACHE_VERSION_KEY
-        ])) as StoredRecoveryState;
-
-        // Discard conversations written by a build whose mapper admitted a
-        // different set of backend rows (`CONVERSATION_CACHE_VERSION`, which says
-        // what that loses). The delta fetch reads from the last row held, so what
-        // is missing before it would stay missing. With nothing held the whole
-        // list is read, in backend order.
-        const cachedVersion = stored[CONVERSATION_CACHE_VERSION_KEY];
-        if (stored.conversations && cachedVersion !== CONVERSATION_CACHE_VERSION) {
-          log.info('Discarding conversation cache from an older schema', {
-            cachedVersion: cachedVersion ?? 'none',
-            currentVersion: CONVERSATION_CACHE_VERSION,
-            caseCount: Object.keys(stored.conversations).length
-          });
-          delete stored.conversations;
-          await ownedStorage.remove([
-            'conversations',
-            CONVERSATION_CACHE_VERSION_KEY
-          ]);
-        }
+        const stored = await readStoredState(userId, store);
 
         // Changed since: once more. It ends: nothing here is a change, and a reply lands whole. No await from here to the hydrate.
         if (epoch === getEpoch() && saveNow() !== saved) return loadPersistedDataWithRecovery();
         log.debug('Retrieved from storage', {
-          titleCount: stored.conversationTitles ? Object.keys(stored.conversationTitles).length : 0,
-          conversationCount: stored.conversations ? Object.keys(stored.conversations).length : 0,
-          hasIdMappings: !!stored.idMappings
+          found: stored !== null,
+          titleCount: Object.keys(stored?.conversationTitles ?? {}).length,
+          conversationCount: Object.keys(stored?.conversations ?? {}).length
         });
 
         const recoveredData: RecoveredData = {
-          conversationTitles: stored.conversationTitles || {},
-          titleSources: stored.titleSources || {},
+          conversationTitles: stored?.conversationTitles ?? {},
+          titleSources: stored?.titleSources ?? {},
           // Defensive re-sanitize: storage written before this fix (or by an
           // interrupted flush) may still hold transient optimistic/loading items.
           // Drop them here too so a reload can't rehydrate a stuck spinner.
-          conversations: memoryManager.sanitizeAndCapForPersistence(stored.conversations || {}, undefined),
-          pinnedCases: new Set(stored.pinnedCases || []),
+          conversations: memoryManager.sanitizeAndCapForPersistence(stored?.conversations ?? {}, undefined),
+          pinnedCases: new Set(stored?.pinnedCases),
           idMappings: undefined
         };
 
@@ -149,16 +101,12 @@ export function useDataRecovery(
           return;
         }
 
-        if (stored.idMappings) {
-          const mappings = stored.idMappings;
-          if (mappings.optimisticToReal && mappings.realToOptimistic) {
-            recoveredData.idMappings = {
-              optimisticToReal: new Map(Object.entries(mappings.optimisticToReal)),
-              realToOptimistic: new Map(Object.entries(mappings.realToOptimistic))
-            };
-            idMappingManager.setState(recoveredData.idMappings);
-            log.debug('ID mappings loaded');
-          }
+        if (stored && Object.keys(stored.idMappings.optimisticToReal).length > 0) {
+          recoveredData.idMappings = {
+            optimisticToReal: new Map(Object.entries(stored.idMappings.optimisticToReal)),
+            realToOptimistic: new Map(Object.entries(stored.idMappings.realToOptimistic))
+          };
+          idMappingManager.setState(recoveredData.idMappings);
         }
 
         // pendingOperations is intentionally not rehydrated: its retry/rollback
@@ -178,8 +126,10 @@ export function useDataRecovery(
           conversations: recoveredData.conversations,
           pinnedCases: recoveredData.pinnedCases
         });
+        void ownedStorage.remove(FORMER_STATE_KEYS)
+          .catch((error) => log.warn('Could not remove what an older build stored', error));
 
-        // Restore the case that was open before the reload. faultmaven_current_case
+        // Restore the case that was open before the reload. CURRENT_CASE_KEY
         // persists the active-case id, but nothing re-selected it on load, so a
         // reload dropped the user onto an empty view even though the case data was
         // already hydrated above. handleCaseSelect rebuilds the activeCase object
@@ -190,8 +140,7 @@ export function useDataRecovery(
           // guarded against a doomed delta-fetch from an unauthenticated panel —
           // a state the host boundary now makes unreachable.
           {
-            const { faultmaven_current_case: restoredCaseId } =
-              await store.get(['faultmaven_current_case']);
+            const restoredCaseId = await readCurrentCase(userId, store);
             // Re-check the epoch after the auth/storage awaits: a logout that
             // landed mid-recovery must not let us re-select the ended session's
             // case (handleCaseSelect writes activeCase and delta-fetches).
@@ -206,7 +155,7 @@ export function useDataRecovery(
               log.info('Session ended during recovery — skipping active-case restore');
             } else if (openedByHost || startedByHost) {
               log.info('The host opened the panel on something — not restoring the last case');
-            } else if (restoredCaseId && typeof restoredCaseId === 'string') {
+            } else if (restoredCaseId) {
               useAppStore.getState().handleCaseSelect(restoredCaseId);
               log.info('Restored active case after reload', { caseId: restoredCaseId });
             }
@@ -235,8 +184,8 @@ export function useDataRecovery(
     loadPersistedDataWithRecovery();
     // `store` is a stable module singleton in each host, so this stays a
     // mount-once effect; naming it keeps the dependency honest rather than
-    // relying on that stability silently.
-  }, [store]);
+    // relying on that stability silently. The panel remounts for another user.
+  }, [store, userId]);
 
   return {
     recoveryError: recoveryStatus.error

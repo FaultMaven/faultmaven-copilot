@@ -23,6 +23,7 @@ import {
   updateCaseTitle,
 } from '@faultmaven/copilot-ui/lib/api';
 import { createStubHost } from '../../support/host';
+import { claimed } from '../../support/stored-state';
 
 vi.mock('@faultmaven/copilot-ui/lib/utils/logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
@@ -54,7 +55,9 @@ const sidebarIds = async () => (await getUserCases(SIDEBAR_CASE_LIST_QUERY)).map
 
 beforeEach(async () => {
   vi.clearAllMocks();
-  setHostStore(createStubHost().store);
+  const stub = createStubHost();
+  setHostStore(stub.store);
+  claimed(stub.data);
   setApiTransport({
     baseUrl: async () => BASE,
     accessToken: async () => 'test-token',
@@ -78,6 +81,7 @@ beforeEach(async () => {
   // Warm the slot: the sidebar's page lists A and B.
   expect(await sidebarIds()).toEqual(['case-A', 'case-B']);
   expect(listReads()).toBe(1);
+  expect(await caseCacheManager.getCachedCases()).toHaveLength(2);
 });
 
 describe('deleteCase drops the cached list page whatever its answer (#387)', () => {
