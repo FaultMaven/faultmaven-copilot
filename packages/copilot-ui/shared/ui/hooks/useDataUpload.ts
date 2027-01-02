@@ -41,6 +41,7 @@ import {
   CaseArchivedError,
   CaseNotFoundError,
   PermissionError,
+  SessionSwitchedError,
   isUnlabelledNotFound,
 } from '../../../lib/errors/types';
 import type { TurnPayload, TurnSubmitResult } from '../components/UnifiedInputBar';
@@ -274,7 +275,7 @@ export function useDataUpload(onCaseChanged?: (caseId: string) => void) {
       const notAdded = unsentAttachmentsNotice(unsent);
       const formatted = formatErrorForChat(classified);
       const chatError = notAdded ? `${formatted}\n\n${notAdded}` : formatted;
-      setConversations(prev => ({
+      if (epoch === getEpoch()) setConversations(prev => ({
         ...prev,
         [targetCaseId]: (prev[targetCaseId] || []).map(item =>
           item.id === aiMessageId
@@ -284,7 +285,7 @@ export function useDataUpload(onCaseChanged?: (caseId: string) => void) {
       }));
       const message = error instanceof Error ? error.message : 'Turn submission failed';
       pendingOpsManager.fail(aiMessageId, message, false);
-      showError(error, { operation: 'turn_submit' });
+      if (!(error instanceof SessionSwitchedError && epoch !== getEpoch())) showError(error, { operation: 'turn_submit' });
       return { success: false, message, sent: true };
     } finally {
       inFlightControllers.current.delete(controller);
@@ -477,7 +478,7 @@ export function useDataUpload(onCaseChanged?: (caseId: string) => void) {
           // notice words that ambiguity the same way a failed turn does.
           // Back to the new chat composer, while the panel still shows it.
           await abandonLazyCase(optimisticCaseId, error, epoch);
-          showError(notSentError(unsent, 'The case could not be created.', error));
+          if (!(error instanceof SessionSwitchedError && epoch !== getEpoch())) showError(notSentError(unsent, 'The case could not be created.', error));
           return {
             success: false,
             message: error instanceof Error ? error.message : 'Failed to create case',

@@ -22,6 +22,7 @@ import {
   IdempotencyKeyReuseError,
   PermissionError,
   isUnlabelledNotFound,
+  SessionSwitchedError,
   TurnInProgressError,
   TurnReplayUnavailableError
 } from '../../../lib/errors/types';
@@ -331,7 +332,7 @@ export function useMessageSubmission(onCaseChanged?: (caseId: string) => void) {
           // and render the AI item as failed (red) so the user can retry.
           pendingOpsManager.fail(aiMessageId, error.message, false);
 
-          setConversations(prev => {
+          if (epoch === getEpoch()) setConversations(prev => {
             const currentConversation = prev[caseId] || [];
             const userMessage = formatErrorForChat(error);
 
@@ -360,6 +361,7 @@ export function useMessageSubmission(onCaseChanged?: (caseId: string) => void) {
             onLogout: () => {}
           });
 
+          if (error instanceof SessionSwitchedError && epoch !== getEpoch()) return; // Its words may not be so: a sign-out moves it too.
           // A TurnInProgressError that outlasted the deadline still says what to
           // do next ("Retry in a moment to get its reply"): show it whole.
           // A NOTICE goes to the toast whole, so it is shown as one (info, not
@@ -480,7 +482,7 @@ export function useMessageSubmission(onCaseChanged?: (caseId: string) => void) {
         // Roll back the optimistic active-case state set above, while the
         // panel still shows it (`abandonLazyCase`).
         await abandonLazyCase(optimisticCaseId, error, epoch);
-        showError(notSentError(
+        if (!(error instanceof SessionSwitchedError && epoch !== getEpoch())) showError(notSentError(
           { attachments: [], hasQuery: true },
           'The case could not be created.',
           error,

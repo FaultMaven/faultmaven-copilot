@@ -321,6 +321,69 @@ describe('a request of a session that is over', () => {
     nothingOfItInThePage();
   });
 
+  it.each([['message', useAsMessage], ['upload', useAsUpload]] as const)('a turn that failed leaves no list of its case in the next page (%s)', async (_way, hook) => {
+    await ask(hook);
+    const create = answer;
+    held = 'POST /api/v1/cases/case-new/turns';
+    await create(201, row('alice', 'case-new', 'Case-261201-1'));
+    await answer(504, {});
+    await bobTakesOver();
+    await theWaitIsOver();
+    expect(useAppStore.getState().conversations).toEqual({});
+  });
+
+  describe('while its panel is still open', () => {
+    const NOTICE = /Another account signed in/;
+    afterEach(async () => { act(() => useAppStore.getState().applyHostAuthState(null)); await settle(); });
+    const composer = () => screen.getByLabelText('Type your message');
+    /** Alice sends from her panel: a message, or a file with it. `first`: what changes once the panel is there. */
+    const sends = async (way: string, where: string, first = () => {}) => {
+      await mount(ALICE);
+      first();
+      if (where === 'create') await act(async () => { useAppStore.getState().startNewChat(); });
+      fireEvent.change(composer(), { target: { value: QUESTION } });
+      if (way === 'file') fireEvent.change(screen.getByLabelText('File input'), { target: { files: [new File(['full'], 'disk.log', { type: 'text/plain' })] } });
+      await settle();
+      held = where === 'create' ? 'POST /api/v1/cases' : 'POST /api/v1/cases/case-a/turns';
+      fireEvent.click(screen.getByLabelText('Send message'));
+      await settle();
+    };
+
+    it.each(['message', 'file'])('signed out as a create waits for the token: nothing is sent, and no notice of another account is shown (%s)', async (way) => {
+      let out = () => {};
+      stub.signOut!.mockImplementation(() => new Promise<void>((resolve) => { out = resolve; }));
+      let release = async () => {};
+      await sends(way, 'create', () => { release = slow('accessToken', 'of-alice'); });
+      expect(useAppStore.getState().activeCaseId).toMatch(/^opt_case_/);
+      fireEvent.click(screen.getByTitle('Logout'));
+      await release();
+      expect(sent('POST', '/api/v1/cases')).toEqual([]);
+      expect(screen.queryByText(NOTICE)).toBeNull();
+      expect(screen.queryByRole('alert')).toBeNull();
+      await act(async () => { out(); });
+      await settle();
+    });
+
+    it.each(['message', 'file'])('over as a turn waits for its next attempt: no notice of another account is shown (%s)', async (way) => {
+      await sends(way, 'turn');
+      await answer(504, {});
+      bumpEpoch();
+      await theWaitIsOver();
+      expect(sent('POST', '/api/v1/cases/case-a/turns')).toHaveLength(1);
+      expect(screen.queryByText(NOTICE)).toBeNull();
+    });
+
+    it.each([['message', 'create', 'Sign in first, then send again.'], ['file', 'create', 'Sign in first, then send again.'],
+      ['message', 'turn', 'Something went wrong.'], ['file', 'turn', 'Session Expired']])(
+      'ended by the host for a refused token: the user is told (%s, %s)', async (way, where, told) => {
+        await sends(way, where);
+        const hers = getEpoch();
+        await answer(401, { detail: 'Unauthorized' });
+        expect(getEpoch()).toBeGreaterThan(hers);
+        expect(screen.getByText(told)).toBeInTheDocument();
+      });
+  });
+
   it('a case that changed under a turn is not read back for the next account', async () => {
     await ask();
     const create = answer;
