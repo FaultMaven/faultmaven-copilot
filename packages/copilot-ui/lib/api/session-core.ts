@@ -1,4 +1,4 @@
-import { ownedStorage } from '../owned-storage';
+import { DATA_OWNER_KEY, ownedStorage, writingFor } from '../owned-storage';
 import { clientSessionManager } from "../session/client-session-manager";
 import { getEpoch } from '../state/session-epoch';
 import { createLogger } from "../utils/logger";
@@ -55,7 +55,8 @@ async function persistSession(session: Session): Promise<void> {
     sessionUserId: session.user_id,
     sessionCreatedAt: Date.now(),
     sessionResumed: session.session_resumed || false,
-    [CLIENT_KEY]: session.client_id
+    // Left out when the server sent none: a store that serialises keeps `undefined` as text.
+    ...(session.client_id ? { [CLIENT_KEY]: session.client_id } : {})
   });
 }
 
@@ -106,6 +107,16 @@ async function underSessionLock<T>(task: () => Promise<T>): Promise<T> {
   return task();
 }
 
+/**
+ * Whether a session this page mints can be stored, given the owner record as it was
+ * read: the rule by which `ownedStorage` drops a write. A context that never claims is
+ * not checked.
+ */
+export function canStoreSession(stored: Record<string, unknown>): boolean {
+  const account = writingFor();
+  return account === null || stored[DATA_OWNER_KEY] === account;
+}
+
 async function refreshSessionOnce(
   owner: string,
   epoch: number,
@@ -124,11 +135,16 @@ async function refreshSessionOnce(
   // recorded is replaced — by `persistSession` overwriting it, never by a
   // clear: a failed mint leaves it stored, since it may be another user's
   // perfectly good session (another account signed in on this browser).
-  const existing = (await ownedStorage.get(['sessionId', 'sessionUserId'])) as
+  const existing = (await ownedStorage.get(['sessionId', 'sessionUserId', DATA_OWNER_KEY])) as
     { sessionId?: string; sessionUserId?: string };
   if (getEpoch() !== epoch) return; // While it was read.
   if (existing.sessionId && existing.sessionUserId === owner) {
     log.debug('Session already refreshed by a concurrent caller; skipping create');
+    return;
+  }
+
+  if (!canStoreSession(existing)) {
+    log.info('The stored data is not this account\'s; not minting a session that would be dropped');
     return;
   }
 
@@ -148,7 +164,8 @@ async function refreshSessionOnce(
 
 /**
  * Ensure a session owned by `owner` (the panel's signed-in user): a no-op when
- * storage holds one; otherwise mint it, then PERSIST the new session_id so
+ * storage holds one, or when the stored data is not this page's account's
+ * (`canStoreSession`); otherwise mint it, then PERSIST the new session_id so
  * every request after it carries `X-Session-Id`.
  *
  * With no `owner` it never mints and never clears: it only waits for any

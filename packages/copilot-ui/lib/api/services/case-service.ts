@@ -328,7 +328,7 @@ function asCaseReadError(error: unknown): unknown {
  */
 export async function getCase(caseId: string): Promise<UserCase> {
   const response = await authenticatedFetchWithRetry(
-    `${await getApiTransport().baseUrl()}/api/v1/cases/${encodeURIComponent(caseId)}`,
+    `/api/v1/cases/${encodeURIComponent(caseId)}`,
     { method: 'GET', credentials: 'include' }
   ).catch((error: unknown) => { throw asCaseReadError(error); });
   const caseData = await response.json();
@@ -414,7 +414,7 @@ const CASE_LIST_QUERY_PARAMS: Record<keyof CaseListFilters, true> = {
 };
 
 /**
- * Serialize a case-list filter into `url`'s query string.
+ * Serialize a case-list filter into `query`.
  *
  * An UNDECLARED key is dropped, and loudly. Forwarding it verbatim is #271
  * itself: FastAPI drops the unknown parameter without a word and answers 200
@@ -442,7 +442,7 @@ const CASE_LIST_QUERY_PARAMS: Record<keyof CaseListFilters, true> = {
  * out of a function nobody expects to throw, before any fetch is made. A net
  * that converts a handled failure into an unhandled one is not a net.
  */
-function appendCaseListQuery(url: URL, filters: CaseListFilters): void {
+function appendCaseListQuery(query: URLSearchParams, filters: CaseListFilters): void {
   for (const [key, value] of Object.entries(filters as Record<string, unknown>)) {
     if (!Object.prototype.hasOwnProperty.call(CASE_LIST_QUERY_PARAMS, key)) {
       log.warn('Dropping a filter GET /api/v1/cases does not declare', { key });
@@ -453,13 +453,14 @@ function appendCaseListQuery(url: URL, filters: CaseListFilters): void {
       value instanceof Date && !Number.isNaN(value.getTime())
         ? value.toISOString()
         : String(value);
-    url.searchParams.append(key, serialized);
+    query.append(key, serialized);
   }
 }
 
 export async function getUserCases(filters?: CaseListFilters): Promise<UserCase[]> {
-  const url = new URL(`${await getApiTransport().baseUrl()}/api/v1/cases`);
-  if (filters) appendCaseListQuery(url, filters);
+  const epoch = getEpoch(); // Before the cache is read: who asks for the list.
+  const query = new URLSearchParams();
+  if (filters) appendCaseListQuery(query, filters);
 
   // OPTIMIZATION: Check cache first for the sidebar's listing only.
   // The cache is a single slot keyed by nothing, so it may only represent exactly
@@ -473,7 +474,7 @@ export async function getUserCases(filters?: CaseListFilters): Promise<UserCase[
   // cases the sidebar must not list, and would be served the sidebar's
   // write-only rows as its own answer, missing a case reassigned away.
   //
-  // The predicate reads the QUERY STRING this call is about to issue — `url` is
+  // The predicate reads the QUERY STRING this call is about to issue — `query` is
   // fully built two lines above — rather than the filter it was spelled with. It
   // therefore cannot drift from the serializer, because it reads the
   // serializer's OUTPUT. Re-deriving the skip rule here (a second `v == null`)
@@ -482,7 +483,6 @@ export async function getUserCases(filters?: CaseListFilters): Promise<UserCase[
   // stop being recognised, so the sidebar's list would silently stop being
   // cached; change it the other way and the cached sidebar page would be served
   // to a call that issued a different query.
-  const query = url.searchParams;
   const isSidebarList =
     [...query.keys()].every(k => k === 'access' || k === 'limit' || k === 'offset') &&
     query.get('access') === SIDEBAR_CASE_LIST_QUERY.access &&
@@ -502,7 +502,8 @@ export async function getUserCases(filters?: CaseListFilters): Promise<UserCase[
   // in flight (a case reassigned away, a sign-out), the page is from before
   // that and must not refill the slot.
   const cacheGeneration = caseCacheManager.currentGeneration();
-  const response = await authenticatedFetchWithRetry(url.toString(), { method: 'GET', credentials: 'include' });
+  const search = query.toString();
+  const response = await authenticatedFetchWithRetry(`/api/v1/cases${search && `?${search}`}`, { method: 'GET', credentials: 'include' }, undefined, epoch);
   // A 200 whose body will not parse is NOT an empty list. Substituting
   // `{ cases: [] }` here made it one, and it passed the shape guards below and
   // reached `setCachedCases([])` — because the sidebar's own fetch IS the
@@ -540,7 +541,7 @@ export async function createCase(
   // match the backend format `^[a-zA-Z0-9_-]+$` (8–255 chars); optimistic ids and
   // UUIDs both satisfy it.
   const epoch = getEpoch();
-  const response = await authenticatedFetchWithRetry(`${await getApiTransport().baseUrl()}/api/v1/cases`, {
+  const response = await authenticatedFetchWithRetry('/api/v1/cases', {
     method: 'POST',
     body: prepareBody(data),
     credentials: 'include',
@@ -623,7 +624,7 @@ export async function deleteCase(caseId: string): Promise<void> {
   // A failed delete drops the cached page too (`caseWrite`): the case list
   // reloads after it to learn whether the case is still listed (#387).
   await caseWrite(async () => {
-    await authenticatedFetchWithRetry(`${await getApiTransport().baseUrl()}/api/v1/cases/${caseId}`, {
+    await authenticatedFetchWithRetry(`/api/v1/cases/${caseId}`, {
       method: 'DELETE',
       credentials: 'include'
     });
@@ -635,7 +636,7 @@ export async function updateCaseTitle(caseId: string, title: string): Promise<vo
   // A failed rename may have committed: `caseWrite` drops the cached page, so
   // the list is not served the old title for 5 minutes (#387).
   await caseWrite(async () => {
-    await authenticatedFetchWithRetry(`${await getApiTransport().baseUrl()}/api/v1/cases/${caseId}`, {
+    await authenticatedFetchWithRetry(`/api/v1/cases/${caseId}`, {
       method: 'PUT',
       // `satisfies` the generated schema: tsc refuses any field it does not
       // declare, which the server answers 422 (contract 16.0.0, fm#2823).
@@ -665,8 +666,8 @@ export async function getCaseConversation(
   caseId: string,
   options: { offset?: number; includeDebug?: boolean } = {}
 ): Promise<MessagesPage> {
+  const epoch = getEpoch(); // One for all the pages: they are one conversation, read by one account.
   const { offset = 0, includeDebug = false } = options;
-  const apiBase = await getApiTransport().baseUrl();
   const pageSize = 100; // backend per-request cap (le=100)
 
   // The backend `/messages` endpoint caps each request at limit<=100, so a
@@ -678,15 +679,14 @@ export async function getCaseConversation(
   let lastData: MessagesPage = {};
 
   for (let pageOffset = offset; ; pageOffset += pageSize) {
-    const url = new URL(`${apiBase}/api/v1/cases/${caseId}/messages`);
-    url.searchParams.set('limit', String(pageSize));
-    if (pageOffset > 0) url.searchParams.set('offset', String(pageOffset));
-    if (includeDebug) url.searchParams.set('include_debug', 'true');
+    const query = new URLSearchParams({ limit: String(pageSize) });
+    if (pageOffset > 0) query.set('offset', String(pageOffset));
+    if (includeDebug) query.set('include_debug', 'true');
 
-    const response = await authenticatedFetchWithRetry(url.toString(), {
+    const response = await authenticatedFetchWithRetry(`/api/v1/cases/${caseId}/messages?${query}`, {
       method: 'GET',
       credentials: 'include'
-    });
+    }, undefined, epoch);
 
     const page = (await response.json()) as MessagesPage;
     lastData = page;
@@ -788,7 +788,7 @@ export async function submitTurn(
 
   // Any refusal is thrown by the client with its status and code, and the turn
   // hooks read it through the classifier.
-  const response = await authenticatedFetchWithRetry(`${await getApiTransport().baseUrl()}/api/v1/cases/${caseId}/turns`, {
+  const response = await authenticatedFetchWithRetry(`/api/v1/cases/${caseId}/turns`, {
     method: 'POST',
     body: form,
     credentials: 'include',
@@ -836,7 +836,7 @@ export async function submitTurn(
         // authenticatedFetchWithRetry throws an enriched HTTPError on any non-OK
         // response, so `res` here is always OK — no `res.status >= 500` branch is
         // reachable (that check was dead). The throw is what we must handle.
-        const res = await authenticatedFetchWithRetry(jobUrl, { method: 'GET', credentials: 'include', signal });
+        const res = await authenticatedFetchWithRetry(jobUrl, { method: 'GET', credentials: 'include', signal }, undefined, epoch);
         json = await res.json().catch(() => ({}));
       } catch (err: any) {
         // Caller-initiated cancellation is terminal — never keep polling.
@@ -929,7 +929,7 @@ export async function generateCaseTitle(
   // Generating writes the title: a failure whose answer was lost may have
   // committed one, so `caseWrite` drops the cached page (#387).
   const response = await caseWrite(async () =>
-    authenticatedFetchWithRetry(`${await getApiTransport().baseUrl()}/api/v1/cases/${caseId}/title`, {
+    authenticatedFetchWithRetry(`/api/v1/cases/${caseId}/title`, {
       method: 'POST',
       body: Object.keys(body).length ? prepareBody(body) : undefined,
       credentials: 'include'

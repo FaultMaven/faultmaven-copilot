@@ -29,7 +29,7 @@ vi.mock('@faultmaven/copilot-ui/lib/utils/logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 
-const CASES = 'http://localhost:8090/api/v1/cases';
+const CASES = '/api/v1/cases';
 const hostThrowing = (error: () => Error) =>
   entry.setApiTransport({
     baseUrl: async () => 'http://localhost:8090',

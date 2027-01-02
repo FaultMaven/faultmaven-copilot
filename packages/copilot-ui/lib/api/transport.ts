@@ -25,8 +25,8 @@ export interface ApiTransport {
    * ABSOLUTE origin the API lives at, e.g. `https://api.faultmaven.ai`. No
    * trailing slash.
    *
-   * Absolute is a requirement, not a convention. Request sites build URLs with
-   * `new URL(`${baseUrl}/api/v1/…`)`, which THROWS on a relative value — and a
+   * Absolute is a requirement, not a convention. The client puts a request's path
+   * behind it, and `new URL(…)` THROWS on a relative value — and a
    * same-origin deployment configures the empty string, which is the most
    * natural way to say "wherever this page is served from". The result was a
    * transcript that rendered empty, a case list that never arrived and a
@@ -41,7 +41,8 @@ export interface ApiTransport {
    * `getAuthHeaders` tells three apart, sending nothing on any of them:
    *
    *   `AuthenticationError`         the session has ended; a sign-in prompt.
-   *   `SessionSwitchedError`        the stored session is another user's.
+   *   `SessionSwitchedError`        the stored session is another user's. (The client
+   *                throws it too, for a request whose own session has ended.)
    *   `CredentialUnavailableError`  this user's session is KEPT, or the host
    *                could not read whether it is, but there is no credential
    *                right now (a token expired while its renewal endpoint is

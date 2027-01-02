@@ -21,11 +21,10 @@ const okJson = (body: any) => ({ ok: true, status: 200, json: vi.fn().mockResolv
 describe('raw-fetch bypass removed — services route through authenticatedFetchWithRetry', () => {
   beforeEach(() => {
     authenticatedFetchWithRetry.mockReset();
-    // The origin these URLs are built from is the host's answer now, not a
-    // module the service reads. Nothing else about the transport is exercised
-    // here: `authenticatedFetchWithRetry` itself is mocked out.
+    // Nothing about the transport is exercised here, its address included:
+    // `authenticatedFetchWithRetry`, which reads it, is mocked out.
     setApiTransport({
-      baseUrl: async () => 'https://api.test',
+      baseUrl: async () => { throw new Error('not exercised'); },
       accessToken: async () => { throw new Error('not exercised'); },
       sessionId: async () => null,
       clearSession: async () => {},
@@ -44,7 +43,7 @@ describe('raw-fetch bypass removed — services route through authenticatedFetch
     const result = await caseApi.getCaseUI('c1', signal);
 
     expect(authenticatedFetchWithRetry).toHaveBeenCalledWith(
-      'https://api.test/api/v1/cases/c1/ui',
+      '/api/v1/cases/c1/ui',
       expect.objectContaining({ method: 'GET', credentials: 'include', signal })
     );
     expect(result).toEqual({ case_id: 'c1', state: 'inquiry' });
@@ -56,7 +55,7 @@ describe('raw-fetch bypass removed — services route through authenticatedFetch
     const files = await filesApi.getUploadedFiles('c1');
 
     expect(authenticatedFetchWithRetry).toHaveBeenCalledWith(
-      'https://api.test/api/v1/cases/c1/uploaded-files',
+      '/api/v1/cases/c1/uploaded-files',
       expect.objectContaining({ method: 'GET' })
     );
     expect(files).toEqual([{ file_id: 'f1' }]);
@@ -68,7 +67,7 @@ describe('raw-fetch bypass removed — services route through authenticatedFetch
     const details = await filesApi.getUploadedFileDetails('c1', 'f1');
 
     expect(authenticatedFetchWithRetry).toHaveBeenCalledWith(
-      'https://api.test/api/v1/cases/c1/uploaded-files/f1',
+      '/api/v1/cases/c1/uploaded-files/f1',
       expect.objectContaining({ method: 'GET' })
     );
     expect(details).toEqual({ file_id: 'f1', evidence: [] });

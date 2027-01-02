@@ -47,7 +47,7 @@ describe('SessionSwitchedError through the package entry', () => {
       onUnauthorized: async () => 'ended' as const,
     });
 
-    await expect(authenticatedFetch('http://localhost:8090/api/v1/cases', { method: 'POST' })).rejects.toBeInstanceOf(
+    await expect(authenticatedFetch('/api/v1/cases', { method: 'POST' })).rejects.toBeInstanceOf(
       SessionSwitchedError,
     );
     expect(fetchWithTimeout).not.toHaveBeenCalled();
@@ -61,6 +61,11 @@ describe('SessionSwitchedError through the package entry', () => {
     const { userTitle, userMessage, userAction } = new entry.SessionSwitchedError();
     const copy = `${userTitle} ${userMessage} ${userAction}`;
 
+    // Thrown after a plain sign-out as well as for another account: it names both.
+    expect(copy).toBe(
+      'Your session changed You signed out, or another account signed in on this browser, so this was not sent. ' +
+        'Nothing was sent as another account.',
+    );
     expect(copy).not.toMatch(/\b(panel|tab|extension|dashboard|switching)\b/i);
     expect(copy).not.toMatch(/\b(sign|log)\s*(back\s+)?(in|on)\b|\bre-?auth/i);
     expect(copy).not.toMatch(/\b(send|submit|try)\b[^.]*\bagain\b|\bresend\b|\bretry\b/i);

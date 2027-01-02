@@ -335,7 +335,7 @@ describe('a request of a session that is over', () => {
   });
 
   describe('while its panel is still open', () => {
-    const NOTICE = /Another account signed in/;
+    const NOTICE = /another account signed in/i;
     afterEach(async () => { act(() => useAppStore.getState().applyHostAuthState(null)); await settle(); });
     const composer = () => screen.getByLabelText('Type your message');
     /** Alice sends from her panel: a message, or a file with it. `first`: what changes once the panel is there. */

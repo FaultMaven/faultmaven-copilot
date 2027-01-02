@@ -1,4 +1,3 @@
-import { getApiTransport } from './transport';
 /**
  * Case Service - API calls for case UI data
  */
@@ -21,11 +20,9 @@ async function getCaseUI(
   caseId: string,
   signal?: AbortSignal,
 ): Promise<CaseUIResponse> {
-  const apiUrl = await getApiTransport().baseUrl();
-
   // authenticatedFetchWithRetry throws a status-enriched error on any non-OK
   // response, so `response` here is always OK.
-  const response = await authenticatedFetchWithRetry(`${apiUrl}/api/v1/cases/${caseId}/ui`, {
+  const response = await authenticatedFetchWithRetry(`/api/v1/cases/${caseId}/ui`, {
     method: 'GET',
     credentials: 'include',
     signal,

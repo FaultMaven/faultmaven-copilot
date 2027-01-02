@@ -361,7 +361,7 @@ export function useMessageSubmission(onCaseChanged?: (caseId: string) => void) {
             onLogout: () => {}
           });
 
-          if (error instanceof SessionSwitchedError && epoch !== getEpoch()) return; // Its words may not be so: a sign-out moves it too.
+          if (error instanceof SessionSwitchedError && epoch !== getEpoch()) return; // Whoever is here by now did not ask it.
           // A TurnInProgressError that outlasted the deadline still says what to
           // do next ("Retry in a moment to get its reply"): show it whole.
           // A NOTICE goes to the toast whole, so it is shown as one (info, not

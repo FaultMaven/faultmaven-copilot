@@ -71,6 +71,20 @@ describe('refreshSession', () => {
     );
   });
 
+  it('leaves the stored client id as it was when the server sends none, in a store that serialises', async () => {
+    const raw = new Map([['clientId', '"client-9"']]);
+    storageSet.mockImplementation(async (items: Record<string, unknown>) => {
+      // What `localStorage.setItem(key, JSON.stringify(value))` keeps: `undefined` becomes its text.
+      for (const [key, value] of Object.entries(items)) raw.set(key, String(JSON.stringify(value)));
+    });
+    createSessionWithRecovery.mockResolvedValue(sessionResponse({ client_id: undefined }));
+
+    await refreshSession('u1');
+
+    expect(raw.get('sessionId')).toBe('"sess-new"');
+    expect(raw.get('clientId')).toBe('"client-9"');
+  });
+
   it('single-flights concurrent refreshes into ONE /sessions create', async () => {
     // Storage that holds what was written: the second caller, queued behind
     // the first, finds the owner's session there and creates nothing.

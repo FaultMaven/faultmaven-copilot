@@ -176,7 +176,7 @@ describe('401 → host → refresh → retry, across the real seam', () => {
     await expect(authenticatedFetch('/api/v1/whatever')).rejects.toBeInstanceOf(AuthenticationError);
 
     const calls = vi.mocked(global.fetch).mock.calls;
-    expect(calls.map(([url]) => String(url))).toEqual(['/api/v1/whatever']);
+    expect(calls.map(([url]) => new URL(String(url)).pathname)).toEqual(['/api/v1/whatever']);
     expect(new Headers(calls[0][1]?.headers as HeadersInit).has('Authorization')).toBe(false);
     expect(reportedToHost).not.toHaveBeenCalled();
   });
