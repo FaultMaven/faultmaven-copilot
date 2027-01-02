@@ -568,7 +568,7 @@ under way comes back with that read, and the next save stores it, until it is fo
 Found gone here means a 404 labelled `CASE_NOT_FOUND`: on an unlabelled one, which a proxy sends
 too, the conversation, title, pin and id mappings stay. On either 404, and after the package's own
 delete, the whole cached list is dropped and read again; if the case was the open one, a 404
-removes the last-open pointer whichever case it names, and a delete moves it to the next case opened. A new
+removes the last-open pointer whichever case it names, and a delete moves it to the next case, where one is opened. A new
 stored value that says something of a case is added there. Another open page that still holds
 the case can save it again until it finds it gone.
 
