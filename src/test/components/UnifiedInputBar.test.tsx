@@ -629,15 +629,17 @@ describe('UnifiedInputBar — a page is attached only by the capture that is awa
   });
 
   it.each([
-    ['the second click of a double click does not end the capture it started', 2, ['📸 Captured: https://one.example/']],
-    ['a separate click on the cancel button ends the capture', 1, []],
-  ])('%s', async (_what, detail, attached) => {
+    ['the later clicks of a multi-click do not end the capture it started', [2, 3], ['📸 Captured: https://one.example/']],
+    ['a separate click on the cancel button ends the capture', [1], []],
+  ])('%s', async (_what, details, attached) => {
     const { captures } = mount();
     const button = screen.getByRole('button', { name: /analyze current page/i });
     fireEvent.click(button, { detail: 1 });
     expect(button).toHaveAccessibleName('Cancel page capture'); // The same element.
-    fireEvent.click(button, { detail });
-    expect(capturing()).toBe(detail === 2);
+    for (const detail of details) {
+      fireEvent.click(button, { detail });
+      expect(capturing()).toBe(attached.length === 1);
+    }
     await captures[0].returns('one');
     expect(pages()).toEqual(attached);
   });
@@ -653,6 +655,20 @@ describe('UnifiedInputBar — a page is attached only by the capture that is awa
     expect(captures).toHaveLength(1);
     await captures[0].returns('one');
     expect(pages()).toEqual([]);
+  });
+
+  it('a held Enter presses the capture button, and the cancel button, once', () => {
+    mount();
+    const button = screen.getByRole('button', { name: /analyze current page/i });
+    // jsdom makes no click from a key. A browser makes one of each Enter keydown that is not prevented.
+    const clicks = (key: string, repeat: boolean) => fireEvent.keyDown(button, { key, repeat });
+    for (const name of ['Analyze current page', 'Cancel page capture']) {
+      expect(button).toHaveAccessibleName(name);
+      expect(clicks('Enter', false)).toBe(true);
+      expect(clicks('Enter', true)).toBe(false);
+      expect(clicks('Tab', true)).toBe(true); // Any other held key does what it did.
+      fireEvent.click(button);
+    }
   });
 
   it('a cancelled capture that fails shows no error', async () => {
