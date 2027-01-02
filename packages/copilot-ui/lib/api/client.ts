@@ -1,5 +1,6 @@
 import { AuthenticationError, CredentialUnavailableError, SessionExpiredError, SessionSwitchedError, UserFacingError } from '../errors/types';
 import { getAuthHeaders } from './fetch-utils';
+import { getApiTransport } from './transport';
 import { clearPersistedSessionIf, refreshSession } from './session-core';
 import { handleAuthError } from './auth-verdict';
 import { getEpoch } from '../state/session-epoch';
@@ -64,6 +65,17 @@ async function handleSessionExpired(sentSessionId?: string): Promise<void> {
   throw new SessionExpiredError('Session expired - please refresh');
 }
 
+/** A path under the host's API address, which the client reads itself, once it has the request's session. */
+type ApiPath = `/api/v1/${string}`;
+/** A path, or an absolute address with the epoch it was read under. */
+type RequestArgs =
+  | [path: ApiPath, options?: RequestInit, timeoutMs?: number, epoch?: number]
+  | [url: string, options: RequestInit | undefined, timeoutMs: number | undefined, epoch: number];
+
+async function addressOf(target: string): Promise<string> {
+  return target.startsWith('/') ? `${await getApiTransport().baseUrl()}${target}` : target;
+}
+
 /**
  * Wrapper for authenticated fetch with automatic session refresh on expiration
  *
@@ -75,14 +87,17 @@ async function handleSessionExpired(sentSessionId?: string): Promise<void> {
  *    (faultmaven#1460)
  * 4. Retry the request once — getAuthHeaders reads whatever session_id is
  *    persisted now and attaches X-Session-Id
+ *
+ * `epoch` is the session the request belongs to: as it stands when this is called,
+ * or as the caller took it on its first line, where it awaits anything before. The
+ * request is never sent under another. An absolute address was read by the caller,
+ * which is such an await, so it always comes with one.
  */
 export async function authenticatedFetchWithRetry(
-  url: string,
-  options: RequestInit = {},
-  timeoutMs?: number, epoch = getEpoch()
+  ...[target, options = {}, timeoutMs, epoch = getEpoch()]: RequestArgs
 ): Promise<Response> {
   try {
-    return await authenticatedFetch(url, options, timeoutMs, epoch);
+    return await authenticatedFetch(target, options, timeoutMs, epoch);
   } catch (error) {
     // If session expired, refresh and retry once
     if (error instanceof SessionExpiredError ||
@@ -95,7 +110,7 @@ export async function authenticatedFetchWithRetry(
         await refreshSession();
 
         // Retry the request with the same options
-        return await authenticatedFetch(url, options, timeoutMs, epoch);
+        return await authenticatedFetch(target, options, timeoutMs, epoch);
       } catch (refreshError) {
         // Covers both a failed refresh and a retry that 401s again (no second
         // retry — the error propagates rather than looping).
@@ -206,11 +221,11 @@ async function authenticatedFetchAfterRefresh(
   return response;
 }
 
+/** One request, without the retry; its arguments are `authenticatedFetchWithRetry`'s. */
 export async function authenticatedFetch(
-  url: string,
-  options: RequestInit = {},
-  timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS, epoch = getEpoch()
+  ...[target, options = {}, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, epoch = getEpoch()]: RequestArgs
 ): Promise<Response> {
+  const url = await addressOf(target); // Not in the `try`: a host's bad address is no network failure.
   try {
     const mergedHeaders = await requestHeaders(options);
     if (epoch !== getEpoch()) throw new SessionSwitchedError();

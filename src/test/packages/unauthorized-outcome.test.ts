@@ -62,7 +62,7 @@ describe('onUnauthorized decides what a 401 means', () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(unauthorized()).mockResolvedValueOnce(ok());
     global.fetch = fetchMock as never;
 
-    const response = await authenticatedFetch('https://api.test/api/v1/cases');
+    const response = await authenticatedFetch('/api/v1/cases');
 
     expect(response.status).toBe(200);
     expect(onUnauthorized).toHaveBeenCalledTimes(1);
@@ -78,7 +78,7 @@ describe('onUnauthorized decides what a 401 means', () => {
     const fetchMock = vi.fn().mockResolvedValue(unauthorized());
     global.fetch = fetchMock as never;
 
-    await expect(authenticatedFetch('https://api.test/api/v1/cases')).rejects.toThrow(
+    await expect(authenticatedFetch('/api/v1/cases')).rejects.toThrow(
       /Authentication required/,
     );
     expect(onUnauthorized).toHaveBeenCalledTimes(1);
@@ -93,7 +93,7 @@ describe('onUnauthorized decides what a 401 means', () => {
     const { onUnauthorized } = install('ended', ['stale-token']);
     global.fetch = vi.fn().mockResolvedValue(unauthorized()) as never;
 
-    await expect(authenticatedFetch('https://api.test/api/v1/cases')).rejects.toThrow();
+    await expect(authenticatedFetch('/api/v1/cases')).rejects.toThrow();
 
     expect(onUnauthorized).toHaveBeenCalledWith('stale-token');
   });
@@ -107,7 +107,7 @@ describe('onUnauthorized decides what a 401 means', () => {
     global.fetch = vi.fn().mockResolvedValueOnce(unauthorized()).mockResolvedValueOnce(ok()) as never;
     const before = getEpoch();
 
-    await authenticatedFetch('https://api.test/api/v1/cases');
+    await authenticatedFetch('/api/v1/cases');
 
     expect(getEpoch()).toBe(before);
   });
@@ -117,7 +117,7 @@ describe('onUnauthorized decides what a 401 means', () => {
     global.fetch = vi.fn().mockResolvedValue(unauthorized()) as never;
     const before = getEpoch();
 
-    await expect(authenticatedFetch('https://api.test/api/v1/cases')).rejects.toThrow();
+    await expect(authenticatedFetch('/api/v1/cases')).rejects.toThrow();
 
     expect(getEpoch()).toBeGreaterThan(before);
   });
@@ -130,7 +130,7 @@ describe('onUnauthorized decides what a 401 means', () => {
     global.fetch = fetchMock as never;
     const before = getEpoch();
 
-    const failure = await authenticatedFetch('https://api.test/api/v1/cases').catch((error: unknown) => error);
+    const failure = await authenticatedFetch('/api/v1/cases').catch((error: unknown) => error);
 
     expect(failure).toBeInstanceOf(CredentialUnavailableError);
     expect((failure as CredentialUnavailableError).userMessage).not.toMatch(/sign|session/i);

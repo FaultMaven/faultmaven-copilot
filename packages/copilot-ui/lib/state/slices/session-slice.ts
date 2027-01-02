@@ -1,5 +1,6 @@
 import { StateCreator } from 'zustand';
 import {
+  canStoreSession,
   clearPersistedSession,
   clearPersistedSessionIf,
   refreshSession as coreRefreshSession,
@@ -9,7 +10,7 @@ import { getEpoch } from '../session-epoch';
 import { createLogger } from '../../../lib/utils/logger';
 import type { StoreState } from '../store';
 import type { HostStore } from '../../../shared/host';
-import { ownedStorage } from '../../owned-storage';
+import { DATA_OWNER_KEY, ownedStorage } from '../../owned-storage';
 import { ErrorClassifier } from '../../errors/classifier';
 import { hasServerDirectedWait, MAX_AUTO_RETRY_WAIT_MS } from '../../errors/types';
 
@@ -27,11 +28,11 @@ const HEARTBEAT_INTERVAL_MS = Number(
   import.meta.env.VITE_HEARTBEAT_INTERVAL_MS ?? 10 * 60 * 1000
 );
 
-// After a failed ensure (init, tick or retry) the next waits 15 s, doubling per
-// failure up to 60 s and reset on success, each wait jittered by ±20% so panels
-// that failed together do not retry together (faultmaven#1460). 60 s, not the
-// heartbeat interval: a credential back after a long outage is used within a
-// minute.
+// After an ensure (init, tick or retry) that failed or got no session the next
+// waits 15 s, doubling each time up to 60 s and reset on success, each wait
+// jittered by ±20% so panels that failed together do not retry together
+// (faultmaven#1460). 60 s, not the heartbeat interval: a credential back after a
+// long outage, or stored data that is the account's again, is used within a minute.
 const ENSURE_RETRY_MS = 15_000;
 const ENSURE_RETRY_MAX_MS = 60_000;
 const ENSURE_RETRY_JITTER = 0.2;
@@ -44,8 +45,10 @@ export interface SessionSlice {
   // Actions
   initializeSession: (shouldInitialize: boolean, ownerId: string) => Promise<void>;
   /**
-   * The owner's session id, or `null` when the session ended or the panel
-   * moved to another user meanwhile (nothing stored).
+   * The owner's session id, or `null` when there is none to be had: the session
+   * ended or the panel moved to another user meanwhile, or the stored data is not this
+   * account's (another page may be claiming it). No failure; while the panel's session
+   * goes on, `initializeSession`'s scheduler asks again as after one.
    */
   refreshSession: () => Promise<string | null>;
   /** Stop the heartbeat and the ensure retries (the panel unmounted). */
@@ -54,10 +57,14 @@ export interface SessionSlice {
   clearSession: (store?: Pick<HostStore, 'remove'>) => Promise<void>;
 }
 
+/** What the store holds of a session when there is none. */
+export const NO_SESSION = { sessionId: null, isSessionInitialized: false, sessionError: null };
+
 export const createSessionSlice: StateCreator<StoreState, [], [], SessionSlice> = (set, get) => {
   let heartbeatInterval: ReturnType<typeof setInterval> | null = null;
-  // The one pending ensure retry, and the wait the next one gets.
+  // The one pending ensure retry, when it is due, and the wait the next one gets.
   let ensureRetry: ReturnType<typeof setTimeout> | null = null;
+  let ensureRetryAt = 0;
   let ensureRetryMs = ENSURE_RETRY_MS;
   // The panel's signed-in user: the only user this slice mints for, and the
   // owner a stored session must have to be reused (faultmaven#1460).
@@ -76,9 +83,7 @@ export const createSessionSlice: StateCreator<StoreState, [], [], SessionSlice> 
   };
 
   return {
-    sessionId: null,
-    isSessionInitialized: false,
-    sessionError: null,
+    ...NO_SESSION,
 
     initializeSession: async (shouldInitialize: boolean, ownerId: string) => {
       if (!shouldInitialize) {
@@ -111,38 +116,50 @@ export const createSessionSlice: StateCreator<StoreState, [], [], SessionSlice> 
       // re-init) and not outlived by the session they started under.
       const live = () => heartbeatInterval === interval && getEpoch() === startedEpoch;
 
+      // `serverWait`: what the server directed, 0 when it said nothing.
+      const scheduleRetry = (serverWait: number) => {
+        if (!live()) return;
+        const jitter = 1 + ENSURE_RETRY_JITTER * (2 * Math.random() - 1);
+        // A floor, not a replacement: never sooner than the backoff or the server's wait.
+        let wait = Math.max(ensureRetryMs * jitter, serverWait);
+        if (ensureRetry) {
+          // One that waits already is put off by a later time the server directed, and by nothing else.
+          if (!serverWait || Date.now() + serverWait <= ensureRetryAt) return;
+          clearTimeout(ensureRetry);
+          wait = serverWait;
+        } else ensureRetryMs = Math.min(ensureRetryMs * 2, ENSURE_RETRY_MAX_MS);
+        ensureRetryAt = Date.now() + wait;
+        ensureRetry = setTimeout(() => {
+          ensureRetry = null;
+          ensure().catch(() => {});
+        }, wait);
+      };
+
       // The one ensure scheduler (faultmaven#1460): a failed ensure is retried
       // on the backoff above, never sooner than a wait the server directed (a
       // rate-limited mint's Retry-After). Before it, a mint refused at init got
       // one retry and then waited for the next tick, 10 minutes by default. A
       // retry with no usable token can still cost one renewal call in a host
       // that renews near expiry (the Dashboard); the mint itself is not sent
-      // without a bearer.
+      // without a bearer. An ensure that answers `null` under a session that goes on
+      // found the stored data not this account's: it is asked again alike, a read of the
+      // store and no mint, so that the page has its session soon after the data is its own.
       const ensure = async (): Promise<string | null> => {
         if (!live()) return null;
         try {
           const sessionId = await get().refreshSession();
-          if (sessionId !== null && live()) stopRetry();
+          if (sessionId === null) scheduleRetry(0);
+          else if (live()) stopRetry();
           return sessionId;
         } catch (error) {
-          if (live() && !ensureRetry) {
-            const classified = ErrorClassifier.classify(error);
-            // Capped at the longest wait this client sits through on its own
-            // (`MAX_AUTO_RETRY_WAIT_MS`): an hourly bucket's longer wait is
-            // retried into every 2 minutes, and a wait past 2^31-1 ms would
-            // overflow the timer, which then fires at once.
-            const serverWait = hasServerDirectedWait(classified)
-              ? Math.min(classified.retryAfterMs, MAX_AUTO_RETRY_WAIT_MS)
-              : 0;
-            const jitter = 1 + ENSURE_RETRY_JITTER * (2 * Math.random() - 1);
-            // A floor, not a replacement: never sooner than the backoff or the server's wait.
-            const wait = Math.max(ensureRetryMs * jitter, serverWait);
-            ensureRetryMs = Math.min(ensureRetryMs * 2, ENSURE_RETRY_MAX_MS);
-            ensureRetry = setTimeout(() => {
-              ensureRetry = null;
-              ensure().catch(() => {});
-            }, wait);
-          }
+          const classified = ErrorClassifier.classify(error);
+          // Capped at the longest wait this client sits through on its own
+          // (`MAX_AUTO_RETRY_WAIT_MS`): an hourly bucket's longer wait is
+          // retried into every 2 minutes, and a wait past 2^31-1 ms would
+          // overflow the timer, which then fires at once.
+          scheduleRetry(hasServerDirectedWait(classified)
+            ? Math.min(classified.retryAfterMs, MAX_AUTO_RETRY_WAIT_MS)
+            : 0);
           throw error;
         }
       };
@@ -191,11 +208,8 @@ export const createSessionSlice: StateCreator<StoreState, [], [], SessionSlice> 
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : 'Unknown error';
         log.error('Session initialization failed', error);
-        set({
-          sessionId: null,
-          isSessionInitialized: false,
-          sessionError: errorMessage
-        });
+        // Not of a session that is over: the store is the next one's by now.
+        if (live()) set({ ...NO_SESSION, sessionError: errorMessage });
       }
     },
 
@@ -233,12 +247,13 @@ export const createSessionSlice: StateCreator<StoreState, [], [], SessionSlice> 
         // nothing, and that is not a failure.
         if (superseded()) return null;
 
-        const stored = (await ownedStorage.get(['sessionId', 'sessionUserId'])) as
+        const stored = (await ownedStorage.get(['sessionId', 'sessionUserId', DATA_OWNER_KEY])) as
           { sessionId?: string; sessionUserId?: string };
         const sessionId = stored.sessionId;
         // The owner's only: without Web Locks, another account's ensure can
         // have stored its session since ours (faultmaven#1460).
         if (!sessionId || stored.sessionUserId !== ownerId) {
+          if (!canStoreSession(stored)) return null;
           throw new Error("Session refresh did not persist a session_id for the panel's user");
         }
         if (superseded()) return null;
@@ -266,11 +281,7 @@ export const createSessionSlice: StateCreator<StoreState, [], [], SessionSlice> 
         // The single clear. A local key list here is how three call sites came
         // to disagree about which keys a cleared session leaves behind.
         await clearPersistedSession({ includeClientId: true, store });
-        set({
-          sessionId: null,
-          isSessionInitialized: false,
-          sessionError: null
-        });
+        set(NO_SESSION);
         log.info('Session cleared');
       } catch (error) {
         log.error('Failed to clear session', error);

@@ -10,7 +10,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { useAppStore } from '@faultmaven/copilot-ui/lib/state/store';
 import { shouldReloadOnAuthChange } from '@faultmaven/copilot-ui/lib/state/slices/auth-slice';
-import { getEpoch } from '@faultmaven/copilot-ui/lib/state/session-epoch';
+import { clearSessionEnding, getEpoch, isSessionEnding } from '@faultmaven/copilot-ui/lib/state/session-epoch';
 import type { HostUser } from '@faultmaven/copilot-ui/shared/host';
 
 vi.mock('@faultmaven/copilot-ui/lib/utils/logger', () => ({
@@ -58,6 +58,9 @@ describe('applyHostAuthState', () => {
   });
 
   it('reloads the panel on an A→B identity switch', () => {
+    clearSessionEnding();
+    // Marked by then: the unload cancels the save of A's state.
+    reload.mockImplementation(() => expect(isSessionEnding()).toBe(true));
     useAppStore.getState().applyHostAuthState(userB);
 
     expect(reload).toHaveBeenCalledTimes(1);
@@ -87,6 +90,31 @@ describe('applyHostAuthState', () => {
     useAppStore.getState().applyHostAuthState(null);
 
     expect(getEpoch()).not.toBe(before);
+  });
+
+  it.each(['applyHostAuthState', 'setSignedInUser'] as const)('%s fences the session BEFORE another identity is set, and drops it from the store', (say) => {
+    const before = getEpoch();
+    const seen: unknown[] = [];
+    useAppStore.setState({ sessionId: 's-a', isSessionInitialized: true, sessionError: 'of A' });
+    const unsubscribe = useAppStore.subscribe((state) => {
+      if (state.currentUser?.id === userB.id) seen.push([getEpoch(), state.sessionId, state.isSessionInitialized, state.sessionError]);
+    });
+
+    useAppStore.getState()[say](userB);
+    unsubscribe();
+
+    expect(seen).toEqual([[before + 1, null, false, null]]); // And nothing of A's session is seen with B.
+  });
+
+  it.each(['applyHostAuthState', 'setSignedInUser'] as const)('%s fences nothing for the same identity, nor for the first', (say) => {
+    const before = getEpoch();
+    useAppStore.setState({ sessionId: 's-a', isSessionInitialized: true });
+    useAppStore.getState()[say](userA);
+    expect(useAppStore.getState()).toMatchObject({ sessionId: 's-a', isSessionInitialized: true });
+    useAppStore.setState({ currentUser: null });
+    useAppStore.getState()[say](userA);
+
+    expect(getEpoch()).toBe(before);
   });
 
   // Startup is not an identity CHANGE: there is no prior identity for it to be a

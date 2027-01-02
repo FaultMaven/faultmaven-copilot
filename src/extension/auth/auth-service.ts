@@ -47,7 +47,7 @@ export interface LogoutOutcome {
  * one for the panel's user.
  */
 export async function getCurrentUser(): Promise<UserProfile> {
-  const response = await authenticatedFetchWithRetry(`${await getHostEndpoints().apiUrl()}/api/v1/auth/me`, {
+  const response = await authenticatedFetchWithRetry('/api/v1/auth/me', {
     method: 'GET',
     credentials: 'include'
   });

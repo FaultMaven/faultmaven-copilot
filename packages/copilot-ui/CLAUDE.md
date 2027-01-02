@@ -7,6 +7,19 @@ This file holds the rules that constrain code *inside* the package.
 ## Requests
 
 - `authenticatedFetch` / `authenticatedFetchWithRetry` (`lib/api/client.ts`).
+  **A request takes its session before its first await and is never sent under
+  another.** Call them with a path (`/api/v1/…`): they take the session epoch, then
+  read the API address themselves, and throw `SessionSwitchedError` instead of
+  sending once the epoch has moved. It moves at a sign-out, at a host's `'ended'`,
+  when a claim removed what another account, or nobody recorded, left stored, and
+  when the page's account changes to another: `establish` in `auth-slice.ts` moves it
+  before it sets the new one, and drops the former one's session from the store in the
+  same `set`. A page's first account is no change, nor is the same one said again.
+  A function that awaits anything before its
+  request (a cache read, an earlier page) takes `getEpoch()` on its first line and
+  passes it. An absolute address (the turn's poll) is accepted only with an epoch;
+  the types refuse it otherwise. The heartbeat and the mint have a fetch of their
+  own and check the same.
   On a `401 SESSION_EXPIRED` the retry variant retries once after
   `refreshSession()` with no owner, which
   waits for any session ensure in flight and **mints nothing**. Only the
@@ -22,9 +35,15 @@ This file holds the rules that constrain code *inside* the package.
   session is reused, and read back into the store, only by its owner, and only
   while the panel still has that owner. A failed ensure is retried by the
   slice's one scheduler (15 s, doubling to 60 s, ±20% jitter, never sooner
-  than a `Retry-After`), a session a heartbeat finds gone is re-ensured at
-  once, and both stop when the panel unmounts (`useSessionManagement`). Do not
-  call `createSession()` directly: it returns a session without persisting it.
+  than the `Retry-After` of that ensure, up to 2 minutes, which alone puts off a retry
+  that waits already; an upload's refused mint does not reach it). Nothing is minted while the stored data is not this page's account's (`canStoreSession`,
+  the rule `ownedStorage` drops a write by; nobody's while another page claims it):
+  the ensure then answers `null`, which is no failure and keeps no error, and the
+  same scheduler asks again, a read of the store each time. A `null` because the
+  session is over or the panel moved on schedules nothing. A session a heartbeat
+  finds gone is re-ensured at once. The retries and the heartbeat stop when the
+  panel unmounts (`useSessionManagement`). Do not call `createSession()` directly:
+  it returns a session without persisting it.
 - **The host's verdict on a 401** (`AuthOutcome`, `lib/api/transport.ts`):
   `'refreshed'` retries the request once; `'ended'` moves the epoch and throws
   `AuthenticationError`; `'unavailable'` (the host could not renew now, the
@@ -139,7 +158,8 @@ deadline fits more reads or fewer) ·
 `CaseDeleteInProgressError`, `CaseArchivedError` graceful_degradation ·
 `IdempotencyKeyReuseError` manual_retry (under a fresh key) ·
 `SessionSwitchedError` none (category `notice`; the host's stored session is
-another user's, so the request was not sent and nothing ends; never
+another user's, or the request's own ended before it went out, a plain sign-out
+included: it was not sent, and its words name both; never
 `authentication`, whose "Sign In" action would sign the new user out, #350) ·
 `TurnInProgressError` auto_retry_with_delay ·
 `OptimisticUpdateError` rollback_and_retry · `RateLimitError` derived (below).
@@ -708,10 +728,9 @@ close, reports); delete is the creator's.
     after it; a change made meanwhile is saved first too, and read again. What the
     first mount reads replaces a pin or a rename made in that moment.
   - A write into the store after an `await` checks the epoch taken before it, also
-    where only the component that asked is gone: store actions outlive it. So do
-    a create, a turn, an upload and the session mint, last thing before they go out, the
-    first time or again: the transport is by then the next account's. Pass the action's
-    epoch (`authenticatedFetchWithRetry`): the default is taken after the address was read.
+    where only the component that asked is gone: store actions outlive it. So does
+    every request, last thing before it goes out, the first time or again (see
+    "Requests"): the transport is by then the next account's.
   - A host says a sign-out with `accountSignedOut(userId)` (`index.ts`): with no
     panel mounted nobody hears `subscribeAuthState`. It is ignored only while
     another account is the page's present one.

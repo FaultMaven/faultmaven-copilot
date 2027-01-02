@@ -52,7 +52,7 @@ test.describe('A request carries the user it was built for', () => {
         // Whichever comes first — the create going out, or the panel saying why
         // it did not — then the cause before the symptom. Armed before the click,
         // since the create goes out within it.
-        const notice = panel.getByText(/Another account signed in on this browser/).first();
+        const notice = panel.getByText(/another account signed in on this browser/).first();
         const firstOutcome = Promise.race([
             panel.waitForRequest((r) => r.method() === 'POST' && r.url() === `${MOCK_API}/api/v1/cases`),
             notice.waitFor(),

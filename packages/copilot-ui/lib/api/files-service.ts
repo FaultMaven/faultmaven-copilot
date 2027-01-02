@@ -1,4 +1,3 @@
-import { getApiTransport } from './transport';
 /**
  * Files Service - API calls for uploaded files data
  */
@@ -19,9 +18,7 @@ const log = createLogger('FilesService');
  * GET /api/v1/cases/{case_id}/uploaded-files
  */
 async function getUploadedFiles(caseId: string): Promise<UploadedFileMetadata[]> {
-  const apiUrl = await getApiTransport().baseUrl();
-
-  const response = await authenticatedFetchWithRetry(`${apiUrl}/api/v1/cases/${caseId}/uploaded-files`, {
+  const response = await authenticatedFetchWithRetry(`/api/v1/cases/${caseId}/uploaded-files`, {
     method: 'GET',
     credentials: 'include',
   });
@@ -39,10 +36,8 @@ async function getUploadedFileDetails(
   caseId: string,
   fileId: string
 ): Promise<UploadedFileDetailsResponse> {
-  const apiUrl = await getApiTransport().baseUrl();
-
   const response = await authenticatedFetchWithRetry(
-    `${apiUrl}/api/v1/cases/${caseId}/uploaded-files/${fileId}`,
+    `/api/v1/cases/${caseId}/uploaded-files/${fileId}`,
     {
       method: 'GET',
       credentials: 'include',

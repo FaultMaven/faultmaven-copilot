@@ -44,9 +44,9 @@ describe('a refusal on the retry after a credential refresh', () => {
       carries: { name: 'RateLimitError', status: 429, message: 'Hourly limit', retryAfter: 90 } },
   ])('$name throws the error it throws without a refresh', async ({ make, carries }) => {
     answers(make());
-    const direct = await failureOf(authenticatedFetch('http://localhost:8090/x'));
+    const direct = await failureOf(authenticatedFetch('/api/v1/x'));
     answers(expired(), make());
-    const refreshed = await failureOf(authenticatedFetch('http://localhost:8090/x'));
+    const refreshed = await failureOf(authenticatedFetch('/api/v1/x'));
 
     expect(refreshed).toMatchObject(carries);
     expect({ ...(refreshed as object) }).toEqual({ ...(direct as object) });
@@ -88,7 +88,7 @@ describe('the request on the retry after a credential refresh', () => {
   ])('sends %s with no Content-Type of its own, as the first request does', async (_name, make) => {
     const body = make();
     answers(expired(), wire(200, {}));
-    await authenticatedFetch('http://localhost:8090/x', { method: 'POST', body, headers: { 'Idempotency-Key': 'k1' } });
+    await authenticatedFetch('/api/v1/x', { method: 'POST', body, headers: { 'Idempotency-Key': 'k1' } });
 
     expect(sent()).toHaveLength(2);
     for (const { headers, body: sentBody } of sent()) {
@@ -103,7 +103,7 @@ describe('the request on the retry after a credential refresh', () => {
     setApiTransport({ baseUrl: async () => 'http://localhost:8090', accessToken: async () => tokens.shift() ?? 'new', sessionId: async () => null,
       clearSession: async () => undefined, onUnauthorized: async () => 'refreshed' as const });
     answers(expired(), wire(200, {}));
-    await authenticatedFetch('http://localhost:8090/x', { method: 'POST', body: '{}' });
+    await authenticatedFetch('/api/v1/x', { method: 'POST', body: '{}' });
 
     expect(sent().map(({ headers }) => headers['Content-Type'])).toEqual(['application/json', 'application/json']);
     expect(sent().map(({ headers }) => headers['Authorization'])).toEqual(['Bearer old', 'Bearer new']);

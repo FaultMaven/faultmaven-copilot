@@ -3,11 +3,14 @@ import { getAuthHeaders } from "../fetch-utils";
 import { createSession } from "../session-core";
 import { createHttpErrorFromResponse } from "../../errors/http-error";
 import { fetchWithTimeout } from "../../utils/fetch-timeout";
+import { SessionSwitchedError } from "../../errors/types";
+import { getEpoch } from "../../state/session-epoch";
 
 // Re-export creation function
 export { createSession };
 
 export async function heartbeatSession(sessionId: string): Promise<void> {
+  const epoch = getEpoch();
   // Keep-alive ping. Deliberately does NOT use authenticatedFetch: that wrapper
   // treats a 401 as a hard auth failure, so a missed heartbeat during a
   // token/session hiccup would bounce the user to the login screen. Here we
@@ -23,7 +26,9 @@ export async function heartbeatSession(sessionId: string): Promise<void> {
   // still changes nothing; a chain the backend has definitively rejected ends
   // the session, and the heartbeat is as good a place to learn that as any.
   const headers = await getAuthHeaders();
-  const response = await fetchWithTimeout(`${await getApiTransport().baseUrl()}/api/v1/sessions/${sessionId}/heartbeat`, {
+  const url = `${await getApiTransport().baseUrl()}/api/v1/sessions/${sessionId}/heartbeat`;
+  if (epoch !== getEpoch()) throw new SessionSwitchedError();
+  const response = await fetchWithTimeout(url, {
     method: 'POST',
     headers,
     credentials: 'include'
