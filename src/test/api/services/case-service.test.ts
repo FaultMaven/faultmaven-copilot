@@ -93,7 +93,7 @@ describe('Case Service', () => {
       const result = await caseService.createCase(request);
 
       expect(client.authenticatedFetchWithRetry).toHaveBeenCalledWith(
-        'https://api.test/api/v1/cases',
+        '/api/v1/cases',
         expect.objectContaining({
           method: 'POST',
           body: JSON.stringify(request)
@@ -206,7 +206,9 @@ describe('Case Service', () => {
 
       expect(client.authenticatedFetchWithRetry).toHaveBeenCalledWith(
         expect.stringContaining('/api/v1/cases'),
-        expect.objectContaining({ method: 'GET' })
+        expect.objectContaining({ method: 'GET' }),
+        undefined,
+        expect.any(Number)
       );
       expect(result.length).toEqual(2);
       expect(result[0].case_id).toEqual('1');
@@ -239,7 +241,7 @@ describe('Case Service', () => {
       const requestedQuery = () => {
         const calls = vi.mocked(client.authenticatedFetchWithRetry).mock.calls;
         expect(calls).toHaveLength(1);
-        return new URL(calls[0][0]).searchParams;
+        return new URL(calls[0][0], 'http://api').searchParams;
       };
 
       beforeEach(() => {
@@ -436,7 +438,7 @@ describe('Case Service', () => {
         expect(getSpy).toHaveBeenCalled();
         expect(setSpy).toHaveBeenCalledTimes(1);
         const issued = new URL(
-          (client.authenticatedFetchWithRetry as any).mock.calls[0][0]
+          (client.authenticatedFetchWithRetry as any).mock.calls[0][0], 'http://api'
         ).searchParams;
         expect(issued.get('access')).toBe('write');
         expect(issued.get('limit')).toBe(String(caseService.DEFAULT_CASE_LIST_LIMIT));
@@ -465,7 +467,7 @@ describe('Case Service', () => {
         expect(setSpy).not.toHaveBeenCalled();
         expect(result[0].case_id).toBe('fresh');
         const issued = new URL(
-          (client.authenticatedFetchWithRetry as any).mock.calls[0][0]
+          (client.authenticatedFetchWithRetry as any).mock.calls[0][0], 'http://api'
         ).searchParams;
         expect(issued.has('access')).toBe(false);
       });
@@ -539,7 +541,7 @@ describe('Case Service', () => {
         expect(getSpy).not.toHaveBeenCalled();
         expect(setSpy).not.toHaveBeenCalled();
         const issued = new URL(
-          vi.mocked(client.authenticatedFetchWithRetry).mock.calls[0][0]
+          vi.mocked(client.authenticatedFetchWithRetry).mock.calls[0][0], 'http://api'
         ).searchParams;
         expect([...issued.keys()].sort()).toEqual(['access', 'limit', 'offset', 'team_id']);
         expect(result[0].case_id).toBe('fresh');
@@ -596,7 +598,7 @@ describe('Case Service', () => {
       const result = await caseService.submitTurn(caseId, { query: 'test query' });
 
       expect(client.authenticatedFetchWithRetry).toHaveBeenCalledWith(
-        `https://api.test/api/v1/cases/${caseId}/turns`,
+        `/api/v1/cases/${caseId}/turns`,
         expect.objectContaining({
           method: 'POST',
           credentials: 'include'
@@ -959,7 +961,7 @@ describe('Case Service', () => {
       // As the server answers: the page counts the row it left out, in `has_more` too.
       const rows = makeMessages(0, 150).map((row, i) => ({ ...row, turn_number: Math.floor(i / 2) + 1 }));
       (client.authenticatedFetchWithRetry as any).mockImplementation(async (address: string) => {
-        const offset = Number(new URL(address).searchParams.get('offset') ?? 0);
+        const offset = Number(new URL(address, 'http://api').searchParams.get('offset') ?? 0);
         const messages = rows.slice(offset, offset + 100).filter((row) => row.message_id !== 'm40');
         return mockResponse({ messages, total_count: 150, retrieved_count: messages.length, has_more: offset + 100 < 150 });
       });

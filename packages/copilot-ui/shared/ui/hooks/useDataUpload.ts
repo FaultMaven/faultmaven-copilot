@@ -380,7 +380,8 @@ export function useDataUpload(onCaseChanged?: (caseId: string) => void) {
       // ensure one now. Only a session the host ended, or a mint with no
       // credential, asks the user to sign in (faultmaven#1460). `null`: the
       // ensure was superseded (the panel moved
-      // to another user) or its session ended; nothing is sent either way.
+      // to another user), its session ended, or the stored data is another
+      // account's; nothing is sent in any of them.
       let ensureError: unknown;
       const haveSession = !!sessionId || (await refreshSession().then(
         (id) => id !== null,
@@ -394,7 +395,7 @@ export function useDataUpload(onCaseChanged?: (caseId: string) => void) {
         const generic = 'Something went wrong before it could be sent.';
         const classified = ErrorClassifier.classify(ensureError);
         if (classified.category === 'notice') {
-          // A NOTICE is shown whole (#350): another account signed in, and
+          // A NOTICE is shown whole (#350): the session changed, and
           // nothing was sent or ended.
           showError(classified);
         } else {

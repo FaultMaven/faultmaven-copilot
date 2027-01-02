@@ -1,8 +1,8 @@
 /**
  * The API origin a host supplies has to be absolute.
  *
- * Request sites build their URLs with `new URL(`${baseUrl}/api/v1/…`)`, which
- * throws on a relative value. A same-origin deployment configures the empty
+ * The client puts a request's path behind it, and `new URL(…)` throws on a
+ * relative value. A same-origin deployment configures the empty
  * string — the most natural way to say "wherever this page is served from" —
  * and the result was not an error anyone could see: the transcript rendered
  * empty, the case list never arrived, async turns never polled, and the

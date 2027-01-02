@@ -189,21 +189,23 @@ export class AuthenticationError extends UserFacingError {
 }
 
 /**
- * The request was NOT sent: the host's stored session belongs to a different
- * user than the one the request was built for (copilot#350).
+ * The request was NOT sent: the session it was built for is not the one it would
+ * go out with.
  *
- * Another account signed in on this browser profile a moment ago and the host
- * has not moved the panel off the old one yet. Not an authentication failure —
- * nobody's session has ended, and treating it as one (`category:
- * 'authentication'`) would offer a "Sign In" whose action signs the NEW user
- * out. Nothing to recover either: the host moves the panel off the old account
- * when it reports the switch. A notice.
+ * Either the host says so — another account signed in on this browser profile a
+ * moment ago and the panel is not off the old one yet (copilot#350) — or the
+ * session ended here while the request was being prepared: a sign-out, with or
+ * without a sign-in after it (the epoch moved). The words name both, since whoever
+ * shows them cannot tell. Not an authentication failure: treating it as one
+ * (`category: 'authentication'`) would offer a "Sign In" whose action signs the
+ * user who is there by now out. Nothing to recover either: the host moves the
+ * panel off the old account when it reports the change. A notice.
  *
  * ‼ The copy REASSURES and asks for nothing. What happens next is the host's —
  * the extension re-scopes its panel to the new account, the Dashboard ends the
  * tab and routes it to sign-in (faultmaven-dashboard#212) — so it names no
  * mechanism. It recommends no sign-in, for the reason above, and no resend:
- * by the time it shows, the panel is the other account's or gone, so a resend
+ * by the time it shows, the panel is another account's or gone, so a resend
  * is impossible or goes out AS the other account — the very write this error
  * exists to stop. And the refused request may be a background read nobody
  * started.
@@ -214,14 +216,14 @@ export class AuthenticationError extends UserFacingError {
  */
 export class SessionSwitchedError extends UserFacingError {
   readonly name: string = 'SessionSwitchedError';
-  readonly userTitle = 'Signed in as another account';
-  readonly userMessage = 'Another account signed in on this browser, so this was not sent.';
-  readonly userAction = 'Nothing was sent as the other account, and no one was signed out.';
+  readonly userTitle = 'Your session changed';
+  readonly userMessage = 'You signed out, or another account signed in on this browser, so this was not sent.';
+  readonly userAction = 'Nothing was sent as another account.';
   readonly category: ErrorCategory = 'notice';
   readonly recovery: RecoveryStrategy = 'none';
 
   constructor() {
-    super('The stored session belongs to a different user than this request was built for');
+    super('The session this request was built for is not the one signed in now');
   }
 
   getDisplayOptions(): ErrorDisplayOptions {

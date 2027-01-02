@@ -1,5 +1,6 @@
 import { StateCreator } from 'zustand';
 import {
+  canStoreSession,
   clearPersistedSession,
   clearPersistedSessionIf,
   refreshSession as coreRefreshSession,
@@ -9,7 +10,7 @@ import { getEpoch } from '../session-epoch';
 import { createLogger } from '../../../lib/utils/logger';
 import type { StoreState } from '../store';
 import type { HostStore } from '../../../shared/host';
-import { ownedStorage } from '../../owned-storage';
+import { DATA_OWNER_KEY, ownedStorage } from '../../owned-storage';
 import { ErrorClassifier } from '../../errors/classifier';
 import { hasServerDirectedWait, MAX_AUTO_RETRY_WAIT_MS } from '../../errors/types';
 
@@ -44,8 +45,9 @@ export interface SessionSlice {
   // Actions
   initializeSession: (shouldInitialize: boolean, ownerId: string) => Promise<void>;
   /**
-   * The owner's session id, or `null` when the session ended or the panel
-   * moved to another user meanwhile (nothing stored).
+   * The owner's session id, or `null` when there is none to be had: the session
+   * ended or the panel moved to another user meanwhile, or the stored data is another
+   * account's. Not a failure, so no retry: the next heartbeat tick asks again.
    */
   refreshSession: () => Promise<string | null>;
   /** Stop the heartbeat and the ensure retries (the panel unmounted). */
@@ -233,12 +235,13 @@ export const createSessionSlice: StateCreator<StoreState, [], [], SessionSlice> 
         // nothing, and that is not a failure.
         if (superseded()) return null;
 
-        const stored = (await ownedStorage.get(['sessionId', 'sessionUserId'])) as
+        const stored = (await ownedStorage.get(['sessionId', 'sessionUserId', DATA_OWNER_KEY])) as
           { sessionId?: string; sessionUserId?: string };
         const sessionId = stored.sessionId;
         // The owner's only: without Web Locks, another account's ensure can
         // have stored its session since ours (faultmaven#1460).
         if (!sessionId || stored.sessionUserId !== ownerId) {
+          if (!canStoreSession(stored)) return null;
           throw new Error("Session refresh did not persist a session_id for the panel's user");
         }
         if (superseded()) return null;

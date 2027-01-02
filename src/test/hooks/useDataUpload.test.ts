@@ -135,7 +135,7 @@ describe('useDataUpload — error surfacing regression guard', () => {
       json: async () => ({ detail: 'Authentication required. Please log in to access this resource.' }),
     } as unknown as Response);
     (api.submitTurn as any).mockImplementation(() =>
-      authenticatedFetchWithRetry('http://localhost:8090/api/v1/cases/case-123/turns', { method: 'POST' }),
+      authenticatedFetchWithRetry('/api/v1/cases/case-123/turns', { method: 'POST' }),
     );
 
     try {

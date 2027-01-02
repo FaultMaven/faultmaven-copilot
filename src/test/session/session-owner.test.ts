@@ -88,7 +88,7 @@ describe('a 401 on a request sent with no credential mints nothing', () => {
   it('keeps an owned session: the request is not retried, and nothing is minted', async () => {
     Object.assign(stub.data, { sessionId: 's1', sessionUserId: 'u1' });
 
-    await expect(authenticatedFetchWithRetry(`${API}/api/v1/cases`)).rejects.toBeInstanceOf(
+    await expect(authenticatedFetchWithRetry('/api/v1/cases')).rejects.toBeInstanceOf(
       AuthenticationError,
     );
 
@@ -98,7 +98,7 @@ describe('a 401 on a request sent with no credential mints nothing', () => {
   });
 
   it('with nothing stored, is not retried, and nothing is minted', async () => {
-    await expect(authenticatedFetchWithRetry(`${API}/api/v1/cases`)).rejects.toBeInstanceOf(
+    await expect(authenticatedFetchWithRetry('/api/v1/cases')).rejects.toBeInstanceOf(
       AuthenticationError,
     );
 
@@ -380,7 +380,7 @@ describe('the session slice', () => {
     );
     await init();
 
-    await expect(authenticatedFetchWithRetry(`${API}/api/v1/cases`)).rejects.toBeInstanceOf(
+    await expect(authenticatedFetchWithRetry('/api/v1/cases')).rejects.toBeInstanceOf(
       AuthenticationError,
     );
 

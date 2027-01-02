@@ -52,7 +52,7 @@ const runFor = async (ms: number, step = 1_000) => {
 async function loadPackage() {
   vi.stubEnv('VITE_HEARTBEAT_INTERVAL_MS', String(HEARTBEAT_MS));
   vi.resetModules();
-  const [store, core, transport, hostStore, epoch, client, errors, hook] = await Promise.all([
+  const [store, core, transport, hostStore, epoch, client, errors, hook, owned] = await Promise.all([
     import('@faultmaven/copilot-ui/lib/state/store'),
     import('@faultmaven/copilot-ui/lib/api/session-core'),
     import('@faultmaven/copilot-ui/lib/api/transport'),
@@ -61,8 +61,9 @@ async function loadPackage() {
     import('@faultmaven/copilot-ui/lib/api/client'),
     import('@faultmaven/copilot-ui/lib/errors/types'),
     import('@faultmaven/copilot-ui/shared/ui/hooks/useSessionManagement'),
+    import('@faultmaven/copilot-ui/lib/owned-storage'),
   ]);
-  return { ...store, ...core, ...transport, ...hostStore, ...epoch, ...client, ...errors, ...hook };
+  return { ...store, ...core, ...transport, ...hostStore, ...epoch, ...client, ...errors, ...hook, ...owned };
 }
 
 let pkg: Awaited<ReturnType<typeof loadPackage>>;
@@ -140,7 +141,7 @@ describe('a mint the session outlived', () => {
     let reads = 0;
     stub.get.mockImplementation(async (keys: string[]) => {
       // The second read of these keys is the slice's read-back; the first, session-core's.
-      if (keys.join() === 'sessionId,sessionUserId' && ++reads === 2) pkg.bumpEpoch();
+      if (keys.join().startsWith('sessionId,sessionUserId') && ++reads === 2) pkg.bumpEpoch();
       return Object.fromEntries(keys.filter((k) => k in stub.data).map((k) => [k, stub.data[k]]));
     });
     fetchWithTimeout.mockImplementation(async (url: string) => (url === MINT ? minted('s1', 'u1') : reply(200)));
@@ -368,6 +369,89 @@ describe('a panel that moves to another user', () => {
   });
 });
 
+// The fenced write drops a session minted while the stored data is another account's, so
+// the read back found none and another was minted every 15 to 60 s (faultmaven#3681).
+describe("while the stored data is not this page's account's", () => {
+  beforeEach(() => {
+    fetchWithTimeout.mockImplementation(async (url: string) => (url === MINT ? minted('s1', 'u1') : reply(200)));
+  });
+
+  it.each([["another account's", 'u2'], ["nobody's, under a claim", ''], ["nobody's on record", undefined]])(
+    'mints nothing while it is %s, and a session once it is its own',
+    async (_whose, owner) => {
+      pkg.writeOnlyFor('u1');
+      if (owner !== undefined) stub.data[pkg.DATA_OWNER_KEY] = owner;
+      await init();
+      await runFor(2.5 * HEARTBEAT_MS, 15_000);
+
+      expect(mints()).toHaveLength(0);
+      expect(heartbeats()).toHaveLength(0);
+      expect(pkg.useAppStore.getState().sessionError).toBeNull();
+      expect(vi.getTimerCount()).toBe(1); // The heartbeat's: no retry waits.
+
+      stub.data[pkg.DATA_OWNER_KEY] = 'u1';
+      await runFor(HEARTBEAT_MS, 15_000);
+
+      expect(mints()).toHaveLength(1);
+      expect(stub.data).toMatchObject({ sessionId: 's1', sessionUserId: 'u1' });
+      expect(pkg.useAppStore.getState().sessionId).toBe('s1');
+    },
+  );
+
+  it('mints no second one when the data changed hands while the first was out', async () => {
+    pkg.writeOnlyFor('u1');
+    stub.data[pkg.DATA_OWNER_KEY] = 'u1';
+    const mint = deferred();
+    fetchWithTimeout.mockImplementation((url: string) => (url === MINT ? mint.promise : reply(200)));
+    const started = init();
+    await settle();
+    stub.data[pkg.DATA_OWNER_KEY] = 'u2';
+    mint.resolve(minted('s1', 'u1'));
+    await started;
+    await runFor(2.5 * HEARTBEAT_MS, 15_000);
+
+    expect(mints()).toHaveLength(1);
+    expect(stub.data.sessionId).toBeUndefined();
+  });
+
+  it('still mints in a context that never claims, whoever owns the data', async () => {
+    stub.data[pkg.DATA_OWNER_KEY] = 'u2';
+    await init();
+
+    expect(mints()).toHaveLength(1);
+    expect(stub.data.sessionId).toBe('s1');
+  });
+});
+
+describe('a heartbeat', () => {
+  it.each(['accessToken', 'baseUrl'] as const)(
+    'is not sent when the session ends while its %s is read, and nothing is minted for it',
+    async (read) => {
+      Object.assign(stub.data, { sessionId: 's1', sessionUserId: 'u1' });
+      fetchWithTimeout.mockResolvedValue(reply(200));
+      await init();
+      await runFor(HEARTBEAT_MS, 15_000);
+      expect(heartbeats()).toHaveLength(1);
+
+      const transport = pkg.getApiTransport();
+      pkg.setApiTransport({
+        ...transport,
+        [read]: async () => {
+          const answer = await transport[read]();
+          if (pkg.getEpoch() === 0) pkg.bumpEpoch();
+          return answer;
+        },
+      });
+      await runFor(2.5 * HEARTBEAT_MS, 15_000);
+
+      expect(pkg.getEpoch()).toBe(1); // It did end under that heartbeat.
+      expect(heartbeats()).toHaveLength(1);
+      expect(mints()).toHaveLength(0);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+});
+
 describe("a host that answers 'unavailable'", () => {
   beforeEach(() => {
     onUnauthorized.mockReturnValue('unavailable');
@@ -377,7 +461,7 @@ describe("a host that answers 'unavailable'", () => {
     fetchWithTimeout.mockResolvedValue(reply(401, { detail: 'Could not validate credentials' }));
     const epoch = pkg.getEpoch();
 
-    await expect(pkg.authenticatedFetchWithRetry(CASES)).rejects.toBeInstanceOf(pkg.NetworkError);
+    await expect(pkg.authenticatedFetchWithRetry('/api/v1/cases')).rejects.toBeInstanceOf(pkg.NetworkError);
 
     expect(fetchWithTimeout.mock.calls.filter(([url]) => url === CASES)).toHaveLength(1);
     expect(onUnauthorized).toHaveBeenCalledWith('t1');
