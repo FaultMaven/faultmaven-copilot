@@ -414,7 +414,7 @@ describe('useMessageSubmission', () => {
     (api.createCase as any).mockRejectedValue(Object.assign(new Error('Server error'), { status: 500 }));
 
     let outcome: any;
-    await act(async () => { outcome = await result.current.handleQuerySubmit('test query'); });
+    await act(async () => { outcome = await result.current.handleQuerySubmit('test query', undefined, 'typed', () => true); });
 
     expect(outcome).toEqual({ sent: false });
     const shown = mockShowError.mock.calls[0][0] as { userMessage: string };
@@ -430,7 +430,7 @@ describe('useMessageSubmission', () => {
     (api.createCase as any).mockRejectedValue(new SessionExpiredError());
 
     let outcome: any;
-    await act(async () => { outcome = await result.current.handleQuerySubmit('test query'); });
+    await act(async () => { outcome = await result.current.handleQuerySubmit('test query', undefined, 'typed', () => true); });
 
     expect(outcome).toEqual({ sent: false });
     const shown = mockShowError.mock.calls[0][0] as { userMessage: string; userAction: string };

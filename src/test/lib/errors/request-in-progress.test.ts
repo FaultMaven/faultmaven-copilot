@@ -28,7 +28,7 @@ describe('409 IDEMPOTENCY_REQUEST_IN_PROGRESS', () => {
 
   it('is told whole, with what was not sent', () => {
     const says = (attachments: { name: string; isFile: boolean }[]) => {
-      const shown = notSentError({ attachments, hasQuery: true }, 'The case could not be created.', refusal());
+      const shown = notSentError({ attachments, hasQuery: true }, 'The case could not be created.', refusal(), { inputKept: true });
       return `${shown.userMessage} ${shown.userAction}`;
     };
     const rest = 'An earlier try may still be running on the server. Your input is still in the message box. Send again to retry.';

@@ -22,7 +22,7 @@ const RESEND = 'Send again to retry.';
 
 describe('notSentError (faultmaven#2167)', () => {
   it('a session being refreshed is not a sign-out: no sign-in advice', () => {
-    const shown = notSentError(unsent, 'The case could not be created.', new SessionExpiredError());
+    const shown = notSentError(unsent, 'The case could not be created.', new SessionExpiredError(), { inputKept: true });
 
     expect(shown).toBeInstanceOf(TurnNotSentError);
     expect(shown.userMessage).toBe(
