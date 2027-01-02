@@ -17,6 +17,7 @@ import { caseCacheManager } from '@faultmaven/copilot-ui/lib/cache/case-cache';
 import { idMappingManager, pendingOpsManager, OptimisticIdGenerator } from '@faultmaven/copilot-ui/lib/optimistic';
 import { setHostStore } from '@faultmaven/copilot-ui/lib/host-store';
 import { createStubHost, hostWrapper } from '../support/host';
+import { claimed, openCase as pointerTo } from '../support/stored-state';
 
 vi.mock('@faultmaven/copilot-ui/lib/api', () => ({
   submitTurn: vi.fn(),
@@ -94,6 +95,7 @@ describe.each(paths)('a turn\'s case state targets its own case — $name', ({ s
     vi.clearAllMocks();
     stub = createStubHost();
     setHostStore(stub.store);
+    claimed(stub.data);
     pendingOpsManager.clear();
     idMappingManager.clear();
     OptimisticIdGenerator.resetCounters();
@@ -135,7 +137,7 @@ describe.each(paths)('a turn\'s case state targets its own case — $name', ({ s
 
     // A pointer on A under B's row would show A's conversation in B's header.
     expect(useAppStore.getState().activeCaseId).toBe(B);
-    expect(stub.set).not.toHaveBeenCalledWith({ faultmaven_current_case: A });
+    expect(stub.set).not.toHaveBeenCalledWith(pointerTo('stub-user', A));
   });
 
   it('drops the sidebar\'s cached list and reloads it, since A\'s row changed out of sight', async () => {

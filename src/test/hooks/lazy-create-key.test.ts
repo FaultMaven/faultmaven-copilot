@@ -14,6 +14,7 @@ import { bumpEpoch } from '@faultmaven/copilot-ui/lib/state/session-epoch';
 import { idMappingManager, pendingOpsManager } from '@faultmaven/copilot-ui/lib/optimistic';
 import { setHostStore } from '@faultmaven/copilot-ui/lib/host-store';
 import { createStubHost, hostWrapper } from '../support/host';
+import { claimed, openCase } from '../support/stored-state';
 
 vi.mock('@faultmaven/copilot-ui/lib/api', () => ({
   submitTurn: vi.fn(), createCase: vi.fn(), getCase: vi.fn(), getCaseConversation: vi.fn(),
@@ -82,6 +83,7 @@ beforeEach(() => {
   bumpEpoch(); // no key held by an earlier test
   stub = createStubHost();
   setHostStore(stub.store);
+  claimed(stub.data);
   pendingOpsManager.clear();
   idMappingManager.clear();
   useAppStore.setState({ sessionId: 's1', activeCaseId: null, activeCase: null, hasUnsavedNewChat: true,
@@ -211,7 +213,7 @@ describe.each([
   it.each([
     { by: 'recovery, on a panel mounted again', reopen: async (pending: string) => {
       act(() => useAppStore.setState({ activeCaseId: null, activeCase: null } as never));
-      expect(stub.data.faultmaven_current_case).toBe(pending);
+      expect(stub.data).toMatchObject(openCase('stub-user', pending));
       renderHook(() => useDataRecovery(), { wrapper: hostWrapper(stub.host) });
       await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     } },

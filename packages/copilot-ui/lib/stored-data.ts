@@ -37,7 +37,7 @@ export async function removeStoredData(store: HostStore): Promise<void> {
   };
   let failed = false;
   for (const step of [
-    () => PersistenceManager.clearAllPersistenceData({}, removing),
+    () => PersistenceManager.clearAllPersistenceData(removing),
     () => clearPersistedSession({ includeClientId: true, store: removing }),
     () => clientSessionManager.clearClientId(removing),
     () => purgeOwnedStorage(removing),

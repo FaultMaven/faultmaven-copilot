@@ -41,8 +41,6 @@ export async function detectExtensionReload(): Promise<boolean> {
     }
 
     const stored = await extensionStore.get([
-      'conversationTitles',
-      'conversations',
       PersistenceManager.VERSION_KEY,
       PersistenceManager.RELOAD_FLAG_KEY,
       PersistenceManager.SESSION_ID_KEY,
@@ -86,8 +84,6 @@ export async function detectExtensionReload(): Promise<boolean> {
         sessionMismatch
       },
       state: {
-        titleCount: stored.conversationTitles ? Object.keys(stored.conversationTitles).length : 0,
-        conversationCount: stored.conversations ? Object.keys(stored.conversations).length : 0,
         version: stored[PersistenceManager.VERSION_KEY],
         currentVersion: CURRENT_VERSION,
         sessionId: stored[PersistenceManager.SESSION_ID_KEY],

@@ -406,7 +406,7 @@ Invariants when touching the mapper:
 **Where a row stands** (faultmaven#3689). A row read from the server keeps its
 index there as `position`, in the store and in storage; a committed row without
 one is an answered turn of the user's own that was not read back yet, whatever
-its id, or a row stored before this: the next read gives it one. Never infer either from how many rows are held or from their turn
+its id, or a row stored before this: the next read normally gives it one. Never infer either from how many rows are held or from their turn
 numbers: a turn answered before a page lands is held without what precedes it.
 `fetchConversationDelta` reads from the highest position held, that row
 included, so after an own turn the next opening reads the turn back, and the
@@ -477,8 +477,8 @@ no `case_state`: `applyUnrepliedTurn` reads the case row back
 one way.
 The active-case pointer is set when a turn is SENT, never when it lands.
 
-**Cache schema.** `CONVERSATION_CACHE_VERSION` (`lib/state/store.ts`) stamps the
-persisted `conversations` map and `useDataRecovery` discards a mismatch
+**Cache schema.** `CONVERSATION_CACHE_VERSION` (`lib/state/stored-state.ts`) stamps the
+stored `conversations`, and on a mismatch the reader leaves them out and writes nothing
 (no message is lost: committed ones live on the backend; titles, pins and
 id-mappings are untouched. The suggestions of the user's own answers (each of
 them is drawn, and the last one's are clickable) and the chips of the user's own
@@ -515,7 +515,12 @@ a parallel copy, not shared code. Change one, look at the other.
 
 ## Persistence (`lib/state/store.ts`)
 
-The store persists via a debounced subscribe. Two rules:
+The store persists via a debounced subscribe, as **one value that names its account**
+(`STORED_STATE_KEY`, `lib/state/stored-state.ts`): conversations and their schema
+version, titles and their sources, pins, id mappings. A save replaces the whole of it
+(`saveStoredState`); `changeStoredState(userId, change)` is the one way to change part of
+it, in one turn of the storage lock; `readStoredState(userId)` gives only that account's.
+The keys older builds used are never read, and are removed after the hydrate. Two rules:
 
 1. **Committed conversation data only.** `memoryManager.sanitizeAndCapForPersistence()`
    drops transient items (`optimistic` / `loading` / `failed` / `error`; see
@@ -599,7 +604,8 @@ close, reports); delete is the creator's.
 - **The single-slot list cache holds that one query.** `getUserCases`'
   `isSidebarList` reads the issued URL and admits only `access=write` + the
   default page, so reconcile's unfiltered read neither fills the slot nor is
-  served from it. Changing the query or the cached row shape bumps
+  served from it. It names its `owner`: any other account's is a miss, and a page
+  that has claimed for nobody writes none. Changing the query or the cached row shape bumps
   `CASE_CACHE_VERSION` (`lib/cache/case-cache.ts`). Every writer captures the
   cache's **generation** when it starts (a list fetch as its request goes out,
   an optimistic edit before its read); `invalidateCache` moves it, and
@@ -657,6 +663,13 @@ close, reports); delete is the creator's.
   everything is removed by `removeStoredData`, which sign-out uses too, and read
   back as gone, and the new owner is written last. If that fails the panel shows
   *Try again*; it never mounts over data it could not remove.
+  - That record decides who may write and when to remove, **never whose a value is**:
+    another process's late write can land behind a claim (and replace a value: the
+    header of `lib/owned-storage.ts` says what that costs). So **every stored value
+    that holds an account's content names that account inside itself, and its reader
+    takes only its own**: the state, the open case (`CURRENT_CASE_KEY`,
+    `{ owner, caseId }`, written by `cases-slice.ts` alone) and the case list's slot.
+    Its owner is the account it was asked for, the writer's.
   - From its claim on, a page writes through `ownedStorage` only while the stored
     owner is its own; a refused write is dropped. Sign-out's removal leaves the
     store alone when the owner is another account by then; what the page holds in
@@ -666,7 +679,7 @@ close, reports); delete is the creator's.
     lists the fields that stay). A context that never claims (the background
     worker, the options page) writes unchecked by owner, but under the same lock:
     the key index is read again for every write, never from a copy. Code that runs
-    before the claim names its account (`ownedStorage.set(items, userId)`).
+    before the claim names its account (`ownedStorage.set(items, userId)`, `changeStoredState`).
   - Claim, fenced write and removal take one Web Lock (`exclusively`). It is the
     innermost: **nothing inside it takes a lock or calls `ownedStorage`**, which
     would wait for the lock its caller holds. Use the store you were given.

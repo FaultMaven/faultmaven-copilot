@@ -9,80 +9,16 @@ import { createLogger } from '../utils/logger';
 import { idMappingManager, OptimisticConversationItem } from '../optimistic';
 import { memoryManager } from '../utils/memory-manager';
 import { getEpoch, isSessionEnding } from './session-epoch';
-import { ownedStorage, writeOnlyFor } from '../owned-storage';
+import { writeOnlyFor, writingFor } from '../owned-storage';
+import { saveStoredState } from './stored-state';
 
 const log = createLogger('Store');
 
 export type StoreState = AppSlice & AuthSlice & SessionSlice & CasesSlice & PendingOpsSlice;
 
-// The store-state keys that are persisted to host storage and hydrated
-// back on load. Shared so the persist trigger (the subscribe change-detection
-// below) and the hydrate read (useDataRecovery) draw from one list and can't
-// drift apart. NOTE: debouncedPersist's body still writes each key explicitly —
-// its per-key logic (empty-key clearing, conversation sanitizing) isn't derivable
-// from this list — so a key added here must also be handled there. `idMappings`
-// is persisted alongside these but is sourced from idMappingManager, not store
-// state, so it is handled explicitly at each site rather than listed here.
-/**
- * Schema version of the persisted `conversations` map.
- *
- * The delta fetch (`fetchConversationDelta`) reads from the last row held, so a
- * row that an older build left out before it is never asked for again. Builds
- * before v2 filtered `role: "system"` rows out at the mapper: the fix for #209
- * would reach new notices only, and miss the case that already has a stuck
- * runbook conversion, which is the one the user is waiting on.
- *
- * v3 (#213) discards caches written before the delta merge reconciled
- * locally-minted ids. Two reasons, and the first is not merely cosmetic:
- *
- *  - A cache that ALREADY holds a duplicated turn cannot repair itself. The
- *    reconciliation skips an incoming row whose id is already present, so the
- *    backend rows can never claim the `opt_` ones.
- *  - Rows written by an older build carry a `highestTurn + 1` PREDICTION as
- *    their turn number. The matcher trusts turn numbers, so a wrong prediction
- *    could match a different backend turn in the same slot and adopt its content
- *    — replacing what the user actually said. Discarding is the only way to be
- *    sure every turn number in the cache came from the backend.
- *
- * v4 (#251) discards caches written before rows carried `investigation_turn`.
- * The delta fetch only re-reads the TAIL, so a row already in the cache never
- * gains a field a later build started reading — and this one is a LABEL. A
- * mixed cache renders one conversation numbered two ways: the old rows print
- * the message clock, the new ones print the investigation turn, and on any case
- * with an aside those disagree. Two numbering schemes in one transcript is
- * worse than one that is consistently wrong, which is the complaint #251 is
- * about. Nothing here is broken by the old rows — they fall back to the clock
- * quite happily — so this bump buys consistency rather than correctness, and
- * that is the whole of its justification.
- *
- * A version mismatch discards the cached conversations at hydrate
- * (`useDataRecovery`), so each case reopens at offset 0 and re-reads the whole
- * list — notices included, in backend order, with backend message_ids. No message
- * is lost: committed ones all live on the backend (transient ones are never
- * persisted), and titles, pins and id-mappings are untouched. What `/messages`
- * does not carry is: the suggestions of the user's own answers, each of them, and
- * the chips of the user's own files. So bump it only for what reading the conversation again cannot repair. Re-merging into a
- * cache written by an older build was the alternative and is worse: a recovered
- * mid-list row would append at the END, out of order.
- *
- * v5 discards caches written before history rows carried `sources` (API
- * contract 11.2.0, #300): the KB context a turn's prompt carried, on the row
- * where it arrived. Same reason as v4 — a cached row is never re-read, so
- * without the bump a conversation loaded before this build never shows its
- * runbooks, while the same case on a fresh device does.
- *
- * `position` (faultmaven#3689) needed no bump: with no row that has one, the whole
- * conversation is read and gives each its own, and lost messages come back with it.
- *
- * Bump this whenever a change alters WHICH backend rows reach the store, what
- * the store may assume about the rows it already holds, or which fields a row
- * read from the backend carries: the delta fetch goes back for none of them.
- */
-export const CONVERSATION_CACHE_VERSION = 5;
-
-/** Storage key holding {@link CONVERSATION_CACHE_VERSION} for the persisted map. */
-export const CONVERSATION_CACHE_VERSION_KEY = 'conversationCacheVersion';
-
+// The store-state fields whose change is saved, and which the hydrate sets. They are
+// stored in one value with the id mappings, which come from idMappingManager: a field
+// added here is added to `PanelState` (`stored-state.ts`) and to the save below too.
 export const PERSISTED_STATE_KEYS = [
   'conversationTitles',
   'titleSources',
@@ -115,21 +51,6 @@ export const debouncedPersist = debounce(
     if (isSessionEnding()) return;
 
     try {
-      const storageData: Record<string, unknown> = {};
-      const keysToRemove: string[] = [];
-
-      if (Object.keys(stateToSave.conversationTitles).length > 0) {
-        storageData.conversationTitles = stateToSave.conversationTitles;
-      } else {
-        keysToRemove.push('conversationTitles');
-      }
-
-      if (Object.keys(stateToSave.titleSources).length > 0) {
-        storageData.titleSources = stateToSave.titleSources;
-      } else {
-        keysToRemove.push('titleSources');
-      }
-
       // Persist committed conversation data only: drop transient (optimistic /
       // loading / failed) messages and cap growth, so a reload never rehydrates
       // a stuck "thinking" spinner or a soon-to-be-duplicated optimistic turn,
@@ -138,17 +59,6 @@ export const debouncedPersist = debounce(
         stateToSave.conversations,
         useAppStore.getState().activeCaseId ?? undefined
       );
-      if (Object.keys(safeConversations).length > 0) {
-        storageData.conversations = safeConversations;
-        // Stamp the schema alongside the data it describes, so the hydrate can
-        // tell a cache this build wrote from one an older build did. Written
-        // only when conversations are, and cleared with them, so the version can
-        // never outlive the map it refers to.
-        storageData[CONVERSATION_CACHE_VERSION_KEY] = CONVERSATION_CACHE_VERSION;
-      } else {
-        keysToRemove.push('conversations');
-        keysToRemove.push(CONVERSATION_CACHE_VERSION_KEY);
-      }
 
       // NOTE: pendingOperations is deliberately NOT persisted. Its retry/rollback
       // functions are closures that cannot survive JSON serialization, so a
@@ -156,23 +66,21 @@ export const debouncedPersist = debounce(
       // pendingOpsManager is the single in-session source of truth; after a
       // reload, in-flight/failed turns are reconciled from the backend instead.
 
-      storageData.pinnedCases = stateToSave.pinnedCases;
-
-      // Persist idMappings
-      const currentMappings = idMappingManager.getState();
-      if (currentMappings) {
-        const optToReal = Object.fromEntries(currentMappings.optimisticToReal.entries());
-        const realToOpt = Object.fromEntries(currentMappings.realToOptimistic.entries());
-        if (Object.keys(optToReal).length > 0 || Object.keys(realToOpt).length > 0) {
-          storageData.idMappings = {
-            optimisticToReal: optToReal,
-            realToOptimistic: realToOpt
-          };
-        }
-      }
-
-      await ownedStorage.save(storageData, keysToRemove);
-      log.debug('Store batched save completed', { keys: Object.keys(storageData), removedKeys: keysToRemove });
+      const mappings = idMappingManager.getState();
+      // With no account claimed there is nobody to store it for.
+      const userId = writingFor();
+      if (!userId) return;
+      await saveStoredState(userId, {
+        conversations: safeConversations,
+        conversationTitles: stateToSave.conversationTitles,
+        titleSources: stateToSave.titleSources,
+        pinnedCases: stateToSave.pinnedCases,
+        idMappings: {
+          optimisticToReal: Object.fromEntries(mappings.optimisticToReal),
+          realToOptimistic: Object.fromEntries(mappings.realToOptimistic),
+        },
+      });
+      log.debug('Store batched save completed');
     } catch (error) {
       log.error('Store batched save failed', error);
     }

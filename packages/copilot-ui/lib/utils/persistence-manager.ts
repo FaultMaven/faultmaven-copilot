@@ -17,6 +17,7 @@ import { OptimisticConversationItem } from "../optimistic";
 import { createLogger } from './logger';
 import type { HostStore } from '../../shared/host';
 import { isPlaceholderCaseTitle } from '../state/case-title';
+import { changeStoredState, CURRENT_CASE_KEY, FORMER_STATE_KEYS, STORED_STATE_KEY } from '../state/stored-state';
 
 const log = createLogger('PersistenceManager');
 
@@ -143,12 +144,13 @@ export class PersistenceManager {
 
       // Save recovered data to local storage
       log.info(' 💾 Saving recovered metadata to local storage...');
-      await ownedStorage.set({
+      await changeStoredState(userId, (held) => ({
+        ...held, // The pins and the id mappings stay.
         conversationTitles: recoveredTitles,
         titleSources: recoveredTitleSources,
         conversations: recoveredConversations, // Empty arrays - lazy-loaded on demand
-        [PersistenceManager.SYNC_TIMESTAMP_KEY]: Date.now()
-      }, userId);
+      }));
+      await ownedStorage.set({ [PersistenceManager.SYNC_TIMESTAMP_KEY]: Date.now() }, userId);
 
       // The runtime identity that makes the NEXT load not look like a reload —
       // the version and the `runtime.id` — is stamped by whoever detected the
@@ -207,25 +209,17 @@ export class PersistenceManager {
   /**
    * Clears persistence data (for debugging/reset and logout flows).
    *
-   * `preservePinnedCases` keeps the user's pin preferences in storage so they
-   * survive a logout/login cycle. Pin entries are case-id keyed; case ids are
-   * unique UUIDs scoped to the owning user, so stale entries left behind on a
-   * shared browser are no-ops in the UI rather than a privacy leak.
-   *
    * `store`: the one a removal under the storage lock was given (`stored-data.ts`).
    */
   static async clearAllPersistenceData(
-    options: { preservePinnedCases?: boolean } = {},
     store: Pick<HostStore, 'remove'> = ownedStorage,
   ): Promise<void> {
     try {
       const keys: string[] = [
-        'conversationTitles',
-        'titleSources',
-        'conversations',
+        STORED_STATE_KEY,
+        ...FORMER_STATE_KEYS,
         'pendingOperations',
-        'idMappings',
-        'faultmaven_current_case',
+        CURRENT_CASE_KEY,
         PersistenceManager.SYNC_TIMESTAMP_KEY,
         PersistenceManager.VERSION_KEY,
         PersistenceManager.RECOVERY_FLAG_KEY,
@@ -238,9 +232,8 @@ export class PersistenceManager {
         // lapses.
         PersistenceManager.LAST_RECOVERY_KEY
       ];
-      if (!options.preservePinnedCases) keys.push('pinnedCases');
       await store.remove(keys);
-      log.info('Persistence data cleared', { preservePinnedCases: !!options.preservePinnedCases });
+      log.info('Persistence data cleared');
     } catch (error) {
       log.warn('Failed to clear persistence data:', error);
     }

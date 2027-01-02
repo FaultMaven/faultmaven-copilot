@@ -27,6 +27,11 @@
  *
  * WHOSE it is stands beside it, under `DATA_OWNER_KEY`: a panel's page claims the store for
  * its account before it reads anything (`lib/stored-data.ts`), and writes only as its owner.
+ * That decides who may write and when to remove, no more: another process's write can land
+ * late, past the check. So a value that holds an account's content names the account inside
+ * itself, and a reader takes only its own (`lib/state/stored-state.ts`). The limit: a late
+ * save of one account can still replace another's value. It is never shown to them, but
+ * the pins they had then are lost.
  */
 import type { HostStore, StoredValue } from '../shared/host';
 import { getHostStore } from './host-store';
@@ -145,13 +150,12 @@ export const ownedStorage = {
     await changeStore(writer, keys, (store) => store.remove(keys));
   },
 
-  /** A save of the panel's state, in one turn of the lock: the keys that are empty go, then `items` is set. */
-  async save(items: Record<string, StoredValue>, emptied: string[]): Promise<void> {
-    const keys = Object.keys(items);
-    await changeStore(account, keys, async (store) => {
-      await registerIn(store, keys);
-      if (emptied.length > 0) await store.remove(emptied);
-      await store.set(items);
+  /** Read `key`, change what it holds and write it, in one turn of the lock. */
+  async change(key: string, change: (held: StoredValue) => StoredValue, writer = account): Promise<void> {
+    await changeStore(writer, [key], async (store) => {
+      const held = (await store.get([key]))[key];
+      await registerIn(store, [key]);
+      await store.set({ [key]: change(held) });
     });
   },
 } satisfies Omit<HostStore, 'subscribe'> & Record<string, unknown>;

@@ -10,7 +10,7 @@ import React, { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import CopilotPanel, { type InitialCase } from '@faultmaven/copilot-ui/shared/ui/CopilotPanel';
-import { accountSignedOut, CONVERSATION_CACHE_VERSION, debouncedPersist, useAppStore } from '@faultmaven/copilot-ui/lib/state/store';
+import { accountSignedOut, debouncedPersist, useAppStore } from '@faultmaven/copilot-ui/lib/state/store';
 import { bumpEpoch, clearSessionEnding, markSessionEnding } from '@faultmaven/copilot-ui/lib/state/session-epoch';
 import { ownedStorage, forgetClaim } from '@faultmaven/copilot-ui/lib/owned-storage';
 import { claimOwnedStorage } from '@faultmaven/copilot-ui/lib/stored-data';
@@ -19,9 +19,11 @@ import { queryClient } from '@faultmaven/copilot-ui/lib/api/query-client';
 import { setApiTransport } from '@faultmaven/copilot-ui/lib/api/transport';
 import { clearHostStore, setHostStore } from '@faultmaven/copilot-ui/lib/host-store';
 import { PersistenceManager } from '@faultmaven/copilot-ui/lib/utils/persistence-manager';
+import { STORED_STATE_KEY } from '@faultmaven/copilot-ui/lib/state/stored-state';
 import type { HostUser, WiredHost } from '@faultmaven/copilot-ui/shared/host';
 import { createStubHost } from '../support/host';
 import { installWebLocks, sharedStore, type Op } from '../support/shared-store';
+import { holding, openCase, stateIn, storedState } from '../support/stored-state';
 
 vi.mock('@faultmaven/copilot-ui/shared/ui/components/ConversationsList', () => ({
   default: ({ conversationTitles, pinnedCases, onPinToggle, onCaseTitleChange }: {
@@ -49,11 +51,11 @@ const BOBS = 'Of Bob';
 const messages = (text: string) => ({ 'case-a': [{ id: 'm1', question: text, timestamp: '2026-12-01T00:00:00Z', turn_number: 1, position: 0 }] });
 /** What a session leaves stored. The case list is in the index alone. */
 const stored = (user: string, text: string) => ({
-  [OWNER]: user, conversations: messages(text), conversationCacheVersion: CONVERSATION_CACHE_VERSION,
-  conversationTitles: { 'case-a': text }, pinnedCases: ['case-a'], faultmaven_current_case: 'case-a',
+  [OWNER]: user, ...openCase(user, 'case-a'),
+  ...storedState(user, { conversations: messages(text), conversationTitles: { 'case-a': text }, pinnedCases: ['case-a'] }),
   sessionId: `s-${user}`, sessionUserId: user, clientId: `c-${user}`, faultmaven_client_id: `f-${user}`,
   faultmaven_case_cache: { cases: [{ case_id: 'case-a', title: text }], timestamp: Date.now(), version: 0 },
-  faultmaven_owned_keys: ['conversations', 'conversationCacheVersion', 'conversationTitles', 'faultmaven_case_cache'],
+  faultmaven_owned_keys: [STORED_STATE_KEY, 'faultmaven_case_cache'],
 });
 const ROW = { case_id: 'case-a', title: ALICES, state: 'investigating', user_id: 'alice', driver_id: 'alice', enterprise_id: 'e1',
   created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' };
@@ -145,7 +147,7 @@ describe.each(['chrome.storage', 'localStorage'] as const)('a panel mounted over
 
       expect(everywhere()).not.toContain(ALICES);
       expect(tabs.data()).toMatchObject({ ...HOSTS, [OWNER]: 'bob', sessionId: 's-new' });
-      expect(tabs.data().pinnedCases ?? []).toEqual([]);
+      expect(stateIn(tabs.data()).pinnedCases ?? []).toEqual([]);
       const sent = JSON.stringify(fetchWithTimeout.mock.calls);
       expect(requests('/api/v1/sessions')).toHaveLength(1);
       expect(sent).not.toContain('s-alice');
@@ -156,7 +158,7 @@ describe.each(['chrome.storage', 'localStorage'] as const)('a panel mounted over
     stage(shape, stored('bob', BOBS));
     await mount(BOB);
     expect(screen.getByTestId('list')).toHaveTextContent('Of Bob pins:case-a');
-    expect(tabs.data()).toMatchObject({ conversations: messages(BOBS), pinnedCases: ['case-a'], sessionId: 's-bob', faultmaven_client_id: 'f-bob' });
+    expect(tabs.data()).toMatchObject({ ...holding({ conversations: messages(BOBS), pinnedCases: ['case-a'] }), sessionId: 's-bob', faultmaven_client_id: 'f-bob' });
     expect(requests('/api/v1/sessions')).toHaveLength(0);
   });
 });
@@ -166,7 +168,7 @@ describe('the claim', () => {
     stage('chrome.storage', {});
     (await mount(ALICE)).unmount();
     const second = await openTab(BOB);
-    await second.owned.ownedStorage.set({ conversationTitles: { 'case-b': BOBS }, conversations: messages(BOBS), conversationCacheVersion: CONVERSATION_CACHE_VERSION });
+    await second.owned.ownedStorage.set(storedState('bob', { conversationTitles: { 'case-b': BOBS }, conversations: messages(BOBS) }));
     await mount(ALICE);
     expect(everywhere()).not.toContain(BOBS);
     expect(tabs.data()[OWNER]).toBe('alice');
@@ -212,8 +214,8 @@ describe('the claim', () => {
   it.each<[string, (op: Op) => boolean]>([
     ['the owner cannot be read', (op) => op.kind === 'get' && op.keys.includes(OWNER)],
     ['the index cannot be read', (op) => op.kind === 'get' && op.keys.includes('faultmaven_owned_keys')],
-    ['a removal fails', (op) => op.kind === 'remove' && op.keys.includes('conversations')],
-    ['the read-back fails', (op) => op.kind === 'get' && op.keys.includes('conversations')],
+    ['a removal fails', (op) => op.kind === 'remove' && op.keys.includes(STORED_STATE_KEY)],
+    ['the read-back fails', (op) => op.kind === 'get' && op.keys.includes(STORED_STATE_KEY)],
     ['the owner cannot be written', (op) => op.kind === 'set' && op.items![OWNER] === 'bob'],
   ])('%s: nothing mounts, and Try again starts over', async (_what, fails) => {
     stage('chrome.storage', stored('alice', ALICES));
@@ -407,7 +409,7 @@ describe('a sign-out', () => {
       await settle();
       const state = useAppStore.getState() as unknown as Record<string, unknown>;
       expect(fields.filter((key) => state[key] === 'of Alice').sort()).toEqual([...STAYS].sort());
-      expect(tabs.data().conversationTitles).toEqual(owner === 'bob' ? { 'case-a': BOBS } : undefined);
+      expect(stateIn(tabs.data()).conversationTitles).toEqual(owner === 'bob' ? { 'case-a': BOBS } : undefined);
       useAppStore.setState(useAppStore.getInitialState());
     }
   });
@@ -450,7 +452,7 @@ describe('a sign-out', () => {
     await settle();
     tabs.put(stored('bob', BOBS)); // from another tab
     const before = tabs.data();
-    tabs.browser.at = (op) => (op.kind === 'get' && op.keys.includes('pinnedCases') ? new Promise(() => {}) : undefined);
+    tabs.browser.at = (op) => (op.kind === 'get' && op.keys.includes(STORED_STATE_KEY) ? new Promise(() => {}) : undefined);
     await mount(BOB);
     debouncedPersist.flush();
     unload();
@@ -582,11 +584,11 @@ describe('a sign-out said on a page that another account signed out on before', 
     await act(async () => { go(); });
     await settle();
     expect(screen.getByTestId('list')).toHaveTextContent('Of Bob pins:case-a');
-    expect(tabs.data()).toMatchObject({ [OWNER]: 'bob', conversations: messages(BOBS) });
+    expect(tabs.data()).toMatchObject({ [OWNER]: 'bob', ...holding({ conversations: messages(BOBS) }) });
     act(() => useAppStore.setState({ conversationTitles: { 'case-a': 'Renamed' } }));
     debouncedPersist.flush();
     await settle();
-    expect(tabs.data().conversationTitles).toEqual({ 'case-a': 'Renamed' });
+    expect(stateIn(tabs.data()).conversationTitles).toEqual({ 'case-a': 'Renamed' });
   });
 
   it('of an account that opened no panel here: what it stored from another tab goes', async () => {
@@ -610,7 +612,7 @@ describe('what was fetched for an account', () => {
     await claimOwnedStorage(owner);
     answer();
     expect(await recovery).toMatchObject({ success: true, recoveredCases: 1, errors: [] });
-    expect(tabs.data().conversationTitles).toEqual(owner === 'alice' ? { 'case-a': ALICES } : undefined);
+    expect(stateIn(tabs.data()).conversationTitles).toEqual(owner === 'alice' ? { 'case-a': ALICES } : undefined);
     expect(tabs.data()[OWNER]).toBe(owner);
   });
 });
@@ -643,7 +645,7 @@ describe("the former account's open tab", () => {
       let written = false;
       const write = () => {
         written = true;
-        if (how === 'a late write') return void former.owned.ownedStorage.set({ conversationTitles: { 'case-a': ALICES }, late_key: ALICES });
+        if (how === 'a late write') return void former.owned.ownedStorage.set({ ...storedState('alice', { conversationTitles: { 'case-a': ALICES } }), late_key: ALICES });
         former.app.setState({ conversationTitles: { 'case-a': ALICES } });
         former.save.flush();
       };
@@ -699,7 +701,7 @@ describe('a change of the panel\'s state', () => {
     act(() => change('Renamed'));
     unload();
     await settle();
-    expect(tabs.data()).toMatchObject({ [OWNER]: 'bob', conversationTitles: { 'case-a': 'Renamed' }, pinnedCases: ['case-p'] });
+    expect(tabs.data()).toMatchObject({ [OWNER]: 'bob', ...holding({ conversationTitles: { 'case-a': 'Renamed' }, pinnedCases: ['case-p'] }) });
     expect(Object.keys(tabs.data()).sort()).toEqual(before);
   });
 
@@ -728,7 +730,7 @@ describe('a change of the panel\'s state', () => {
     expect(tabs.data()).toEqual(before);
   });
 
-  it.each(['chrome.storage', 'localStorage'] as const)('whose save stops at any step: every key is as it was, gone as it should be, or new (%s)', async (shape) => {
+  it.each(['chrome.storage', 'localStorage'] as const)('whose save stops at any step: the whole of it is as it was, or new (%s)', async (shape) => {
     const save = async (stopAt: number) => {
       stage(shape, stored('bob', BOBS));
       const view = await mount(BOB);
@@ -745,17 +747,13 @@ describe('a change of the panel\'s state', () => {
     };
     const { steps } = await save(Infinity);
     const whole = tabs.data();
-    expect(whole).toMatchObject({ pinnedCases: ['case-p'] });
-    expect(whole).not.toHaveProperty('conversations');
+    expect(whole).toMatchObject({ [OWNER]: 'bob' });
+    expect(stateIn(whole)).toEqual(stateIn(storedState('bob', { pinnedCases: ['case-p'] })));
     expect(steps).toBeGreaterThan(2);
     for (let step = 0; step < steps; step++) {
       const { before } = await save(step);
       const now = tabs.data();
-      for (const key of ['conversations', 'conversationCacheVersion', 'conversationTitles', 'pinnedCases', OWNER]) {
-        expect([before[key], whole[key]], `step ${step}, ${key}`).toContainEqual(now[key]);
-      }
-      // What was emptied is gone before anything new is there.
-      if (now.pinnedCases[0] === 'case-p') expect(now).not.toHaveProperty('conversations');
+      for (const key of [STORED_STATE_KEY, OWNER]) expect([before[key], whole[key]], `step ${step}, ${key}`).toContainEqual(now[key]);
     }
   }, 60_000);
 
@@ -767,10 +765,10 @@ describe('a change of the panel\'s state', () => {
     change('Second', other.app);
     other.save.flush();
     await settle();
-    expect(tabs.data().conversationTitles).toEqual({ 'case-a': 'Second' });
+    expect(stateIn(tabs.data()).conversationTitles).toEqual({ 'case-a': 'Second' });
     debouncedPersist.flush();
     await settle();
-    expect(tabs.data().conversationTitles).toEqual({ 'case-a': 'First' });
+    expect(stateIn(tabs.data()).conversationTitles).toEqual({ 'case-a': 'First' });
   });
 
   it('made just before the panel closes and opens again on the page: there, and stored', async () => {
@@ -780,7 +778,7 @@ describe('a change of the panel\'s state', () => {
     view.unmount();
     await mount(BOB);
     expect(list()).toHaveTextContent('Renamed pins:case-p');
-    expect(tabs.data()).toMatchObject({ conversationTitles: { 'case-a': 'Renamed' }, pinnedCases: ['case-p'] });
+    expect(tabs.data()).toMatchObject(holding({ conversationTitles: { 'case-a': 'Renamed' }, pinnedCases: ['case-p'] }));
   });
 
   it.each(['Web Locks', 'no Web Locks'])('made just before the panel opens again with another session: stored before that session\'s claim has its turn (%s)', async (locks) => {
@@ -794,7 +792,7 @@ describe('a change of the panel\'s state', () => {
     const signedInUser = async () => { atTheClaim = tabs.data(); return BOB; };
     render(<CopilotPanel host={{ ...host, session: { ...host.session, signedInUser } }} />);
     await settle();
-    expect(atTheClaim).toMatchObject({ conversationTitles: { 'case-a': 'Renamed' }, pinnedCases: ['case-p'] });
+    expect(atTheClaim).toMatchObject(holding({ conversationTitles: { 'case-a': 'Renamed' }, pinnedCases: ['case-p'] }));
     expect(list()).toHaveTextContent('Renamed pins:case-p');
   });
 
@@ -806,7 +804,7 @@ describe('a change of the panel\'s state', () => {
     act(() => accountSignedOut('bob'));
     await mount(BOB);
     expect(JSON.stringify(tabs.data())).not.toContain('Renamed');
-    expect(tabs.browser.ops.filter((op) => op.kind === 'set' && op.keys.includes('conversationTitles'))).toEqual([]);
+    expect(tabs.browser.ops.filter((op) => op.kind === 'set' && op.keys.includes(STORED_STATE_KEY))).toEqual([]);
   });
 
   it('made just before the same session\'s panel opens again, which claims nothing: there', async () => {
@@ -881,7 +879,7 @@ describe('a change of the panel\'s state', () => {
     expect(list()).toHaveTextContent('Later pins:case-p');
     fireEvent.click(screen.getByText('pin'));
     await settle();
-    expect(tabs.data()).toMatchObject({ conversationTitles: { 'case-a': 'Later' }, pinnedCases: ['case-p', 'case-b'] });
+    expect(tabs.data()).toMatchObject(holding({ conversationTitles: { 'case-a': 'Later' }, pinnedCases: ['case-p', 'case-b'] }));
   });
 
   it('made while the panel that opens again waits for its save: a reply that lands then, and a turn sent then, stay', async () => {
@@ -913,7 +911,7 @@ describe('a change of the panel\'s state', () => {
     expect(document.body).toHaveTextContent('And now?');
     expect(useAppStore.getState().conversations['case-a'].map((row) => row.id)).toEqual(['m1', 'm2', 'opt_q']);
     await save();
-    expect(tabs.data().conversations['case-a'].map((row: { id: string }) => row.id)).toEqual(['m1', 'm2']);
+    expect(stateIn(tabs.data()).conversations!['case-a'].map((row) => row.id)).toEqual(['m1', 'm2']);
   });
 
   it('a pin while that save is slow to land: shown and stored', async () => {
@@ -932,7 +930,7 @@ describe('a change of the panel\'s state', () => {
     await act(async () => { go(); });
     await settle();
     expect(list()).toHaveTextContent('Renamed pins:case-p,case-b');
-    expect(tabs.data()).toMatchObject({ conversationTitles: { 'case-a': 'Renamed' }, pinnedCases: ['case-p', 'case-b'] });
+    expect(tabs.data()).toMatchObject(holding({ conversationTitles: { 'case-a': 'Renamed' }, pinnedCases: ['case-p', 'case-b'] }));
   });
 
   it.each([['stores', 5, 6], ['refuses every save', 5, 6], ['refuses every save, with no change', 0, 1]])(
@@ -944,7 +942,7 @@ describe('a change of the panel\'s state', () => {
       let seen = 0;
       tabs.browser.at = (op) => {
         if (op.kind === 'set' && how !== 'stores') throw new Error('quota');
-        if (op.kind === 'get' && op.keys.includes('pinnedCases') && seen++ < changes) change(String(seen));
+        if (op.kind === 'get' && op.keys.includes(STORED_STATE_KEY) && seen++ < changes) change(String(seen));
       };
       await mount(BOB);
       expect(seen).toBe(reads);
@@ -963,10 +961,10 @@ describe('a change of the panel\'s state', () => {
     await settle();
     let go = () => {};
     const held = new Promise<void>((resolve) => { go = resolve; });
-    tabs.browser.at = (op) => (op.kind === 'remove' && op.keys.includes('conversationTitles') ? held : undefined);
+    tabs.browser.at = (op) => (op.kind === 'remove' && op.keys.includes(STORED_STATE_KEY) ? held : undefined);
     await act(async () => { stub.authStateChanged(null); });
     await release();
-    expect(tabs.data().conversationTitles).toEqual({ 'case-a': `${ALICES}, renamed` }); // the sign-out's removal is still to come
+    expect(stateIn(tabs.data()).conversationTitles).toEqual({ 'case-a': `${ALICES}, renamed` }); // the sign-out's removal is still to come
     const { conversations, conversationTitles } = useAppStore.getState();
     expect([conversations, conversationTitles]).toEqual([{}, {}]);
     go();
@@ -987,12 +985,12 @@ describe('a change of the panel\'s state', () => {
 });
 
 it('a cache of an older build, read before another account took the store: what that one stored meanwhile stays', async () => {
-  stage('chrome.storage', { ...stored('bob', BOBS), conversationCacheVersion: 1 });
+  stage('chrome.storage', { ...stored('bob', BOBS), ...storedState('bob', { conversationCacheVersion: 1, conversations: messages(BOBS) }) });
   let go = () => {};
   const held = new Promise<void>((resolve) => { go = resolve; });
   let reading = false;
   const get = tabs.store.get;
-  vi.spyOn(tabs.store, 'get').mockImplementation(async (keys) => { const read = await get(keys); if (keys.includes('pinnedCases') && !reading) { reading = true; await held; } return read; });
+  vi.spyOn(tabs.store, 'get').mockImplementation(async (keys) => { const read = await get(keys); if (keys.includes(STORED_STATE_KEY) && !reading) { reading = true; await held; } return read; });
   await mount(BOB);
   await openTab(ALICE);
   tabs.put(stored('alice', ALICES));
@@ -1018,24 +1016,24 @@ describe('a pin and a rename', () => {
     await mount(BOB);
     timers = noSave();
     await act(async () => { fireEvent.click(screen.getByText('pin')); await turns(); });
-    expect(tabs.data().pinnedCases).toEqual(['case-a', 'case-b']);
+    expect(stateIn(tabs.data()).pinnedCases).toEqual(['case-a', 'case-b']);
     await rename();
-    expect(tabs.data()).toMatchObject({ conversationTitles: { 'case-a': 'New name' }, titleSources: { 'case-a': 'user' } });
+    expect(tabs.data()).toMatchObject(holding({ conversationTitles: { 'case-a': 'New name' }, titleSources: { 'case-a': 'user' } }));
     await act(async () => { answer(500); await turns(); });
     expect(screen.getByTestId('list')).toHaveTextContent(BOBS);
-    expect(tabs.data().conversationTitles).toEqual({ 'case-a': BOBS });
-    expect(tabs.data()).not.toHaveProperty('titleSources');
+    expect(stateIn(tabs.data()).conversationTitles).toEqual({ 'case-a': BOBS });
+    expect(stateIn(tabs.data()).titleSources).toEqual({});
   });
 
   it('before the page has read what is stored: nothing less is put over it', async () => {
     stage('chrome.storage', stored('bob', BOBS));
     let go = () => {};
     const held = new Promise<void>((resolve) => { go = resolve; });
-    tabs.browser.at = (op) => (op.kind === 'get' && op.keys.includes('pinnedCases') ? held : undefined);
+    tabs.browser.at = (op) => (op.kind === 'get' && op.keys.includes(STORED_STATE_KEY) ? held : undefined);
     await mount(BOB);
     await act(async () => { fireEvent.click(screen.getByText('pin')); });
     await settle();
-    expect(tabs.data()).toMatchObject({ conversations: messages(BOBS), conversationTitles: { 'case-a': BOBS }, pinnedCases: ['case-a'] });
+    expect(tabs.data()).toMatchObject(holding({ conversations: messages(BOBS), conversationTitles: { 'case-a': BOBS }, pinnedCases: ['case-a'] }));
     go();
     await settle();
   });

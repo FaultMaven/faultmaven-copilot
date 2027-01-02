@@ -50,8 +50,6 @@ describe('extension reload detection', () => {
 
   it('detects a reload when the explicit flag is set', async () => {
     mockBrowser.storage.local.get.mockResolvedValue({
-      conversationTitles: { case1: 'Title' },
-      conversations: {},
       faultmaven_extension_version: '1.0.0',
       faultmaven_reload_detected: true,
       faultmaven_session_id: 'test-ext-id',
@@ -62,8 +60,6 @@ describe('extension reload detection', () => {
 
   it('detects nothing when every deterministic signal agrees', async () => {
     mockBrowser.storage.local.get.mockResolvedValue({
-      conversationTitles: { case1: 'Test Chat' },
-      conversations: { case1: [{ id: '1', content: 'msg' }] },
       faultmaven_extension_version: '1.0.0',
       faultmaven_session_id: 'test-ext-id',
       faultmaven_last_sync: Date.now(),
@@ -74,8 +70,6 @@ describe('extension reload detection', () => {
 
   it('detects a reload on a version mismatch (an update)', async () => {
     mockBrowser.storage.local.get.mockResolvedValue({
-      conversationTitles: { case1: 'Test Chat' },
-      conversations: { case1: [] },
       faultmaven_extension_version: '0.9.0',
       faultmaven_last_sync: Date.now(),
     });

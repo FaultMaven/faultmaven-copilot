@@ -7,12 +7,13 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
 import CopilotPanel from '@faultmaven/copilot-ui/shared/ui/CopilotPanel';
 import { bumpEpoch } from '@faultmaven/copilot-ui/lib/state/session-epoch';
-import { useAppStore, debouncedPersist, CONVERSATION_CACHE_VERSION, CONVERSATION_CACHE_VERSION_KEY } from '@faultmaven/copilot-ui/lib/state/store';
+import { useAppStore, debouncedPersist } from '@faultmaven/copilot-ui/lib/state/store';
 import { setApiTransport } from '@faultmaven/copilot-ui/lib/api/transport';
 import { setHostStore } from '@faultmaven/copilot-ui/lib/host-store';
 import { queryClient } from '@faultmaven/copilot-ui/lib/api/query-client';
 import { caseCacheManager } from '@faultmaven/copilot-ui/lib/cache/case-cache';
 import { pendingOpsManager } from '@faultmaven/copilot-ui/lib/optimistic';
+import { openCase, stateIn, storedState } from '../../support/stored-state';
 import { createStubHost } from '../../support/host';
 
 vi.mock('@faultmaven/copilot-ui/lib/utils/logger', () => ({ createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }) }));
@@ -41,11 +42,10 @@ const say = (content: string) => transcript.push({
   created_at: '2026-09-01T08:00:00Z', turn_number: Math.floor(transcript.length / 2) + 1 });
 const grow = (count: number) => { while (transcript.length < count) say(`line ${transcript.length + 1}.`); };
 /** These of them, as the store keeps them. */
-const stored = (rows: Message[]) => Object.assign(host.data, {
-  [CONVERSATION_CACHE_VERSION_KEY]: CONVERSATION_CACHE_VERSION,
+const stored = (rows: Message[]) => Object.assign(host.data, storedState('stub-user', {
   conversations: { [CASE]: rows.map((m) => ({ id: m.message_id, [m.role === 'user' ? 'question' : 'response']: m.content,
     timestamp: m.created_at, turn_number: m.turn_number, position: transcript.indexOf(m) })) },
-});
+}));
 /** The numbers of the lines on the page, in order. */
 const lines = () => [...(document.body.textContent ?? '').matchAll(/line (\d+)\./g)].map((m) => Number(m[1]));
 const upTo = (last: number) => Array.from({ length: last }, (_, i) => i + 1);
@@ -56,7 +56,7 @@ function hold() {
   return async () => { held = null; await act(async () => { open(); }); await settle(); };
 }
 async function mount(lastCase = false) {
-  if (lastCase) host.data.faultmaven_current_case = CASE;
+  if (lastCase) Object.assign(host.data, openCase('stub-user', CASE));
   const view = render(<CopilotPanel host={host.host} initialCase={lastCase ? undefined : { kind: 'existing', caseId: CASE }} />);
   await settle();
   return view;
@@ -153,7 +153,7 @@ describe('a question answered before the case\'s messages have arrived', () => {
   it('the first six stored: one request at each opening, from the last message held', async () => {
     grow(6);
     stored(transcript);
-    useAppStore.setState({ conversations: host.data.conversations as never });
+    useAppStore.setState({ conversations: stateIn(host.data).conversations as never });
     grow(8);
     await mount();
     await whole(8);
@@ -181,7 +181,7 @@ describe('a conversation that the version before this stored without its start',
   const own = { timestamp: '2026-09-01T08:01:00Z', turn_number: 5, investigation_turn: null, error: false, optimistic: false, loading: false, failed: false };
   const question = { ...own, id: 'm9', originalId: 'm9', question: 'line 9.', response: '', attachments: [{ filename: 'disk.log' }] };
   const answer = { ...own, id: 'm10', originalId: 'm10', question: '', response: 'line 10.', suggestedActions: [{ type: 'DECIDE', label: 'Grow the volume', payload: 'Grow it.' }] };
-  const keep = (...rows: object[]) => Object.assign(host.data, { [CONVERSATION_CACHE_VERSION_KEY]: 5, conversations: { [CASE]: rows } });
+  const keep = (...rows: object[]) => Object.assign(host.data, storedState('stub-user', { conversationCacheVersion: 5, conversations: { [CASE]: rows } }));
 
   it.each([
     ['opened as the last case', true, [question, answer]],

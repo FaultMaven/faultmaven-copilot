@@ -10,7 +10,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import React from 'react';
 import CopilotPanel, { type InitialCase } from '@faultmaven/copilot-ui/shared/ui/CopilotPanel';
 import { bumpEpoch } from '@faultmaven/copilot-ui/lib/state/session-epoch';
-import { useAppStore, debouncedPersist, CONVERSATION_CACHE_VERSION, CONVERSATION_CACHE_VERSION_KEY } from '@faultmaven/copilot-ui/lib/state/store';
+import { useAppStore, debouncedPersist } from '@faultmaven/copilot-ui/lib/state/store';
 import { setApiTransport } from '@faultmaven/copilot-ui/lib/api/transport';
 import { setHostStore } from '@faultmaven/copilot-ui/lib/host-store';
 import { queryClient } from '@faultmaven/copilot-ui/lib/api/query-client';
@@ -18,6 +18,7 @@ import { caseCacheManager } from '@faultmaven/copilot-ui/lib/cache/case-cache';
 import { pendingOpsManager } from '@faultmaven/copilot-ui/lib/optimistic';
 import { memoryManager } from '@faultmaven/copilot-ui/lib/utils/memory-manager';
 import { unsentOf } from '@faultmaven/copilot-ui/shared/ui/components/UnsentList';
+import { openCase, storedState } from '../../support/stored-state';
 import { createStubHost } from '../../support/host';
 
 vi.mock('@faultmaven/copilot-ui/lib/utils/logger', () => ({
@@ -30,6 +31,7 @@ vi.mock('@faultmaven/copilot-ui/lib/utils/fetch-timeout', () => ({
 
 const CASE = 'case-1';
 const POINTER = 'faultmaven_current_case';
+const AT_CASE = openCase('stub-user', CASE);
 const NOTICE = 'This case was archived on December 20, 2026 and is read-only.';
 const REFUSED = 'Not sent. This case was archived and is read-only.';
 const BEING_ARCHIVED = 'This case is being archived. Your message was not sent. Try again in a minute.';
@@ -121,9 +123,8 @@ const onCaseChanged = vi.fn();
 async function mount(options: { initialCase?: InitialCase; readOnly?: boolean; stored?: boolean } = {}) {
   if (options.stored) {
     Object.assign(caches.data, {
-      [POINTER]: CASE,
-      [CONVERSATION_CACHE_VERSION_KEY]: CONVERSATION_CACHE_VERSION,
-      conversations: { [CASE]: [{ id: 'm1', question: 'why is the disk full?', timestamp: '2026-09-01T08:00:00Z', turn_number: 1, position: 0 }] },
+      ...AT_CASE,
+      ...storedState('stub-user', { conversations: { [CASE]: [{ id: 'm1', question: 'why is the disk full?', timestamp: '2026-09-01T08:00:00Z', turn_number: 1, position: 0 }] } }),
     });
   }
   const view = render(<CopilotPanel host={caches.host} initialCase={options.initialCase} readOnly={options.readOnly} onCaseChanged={onCaseChanged} />);
@@ -269,7 +270,7 @@ describe('a case opened and read as archived', () => {
     expect(await screen.findByText('The log volume grew.')).toBeInTheDocument();
     expect(composer()).toBeInTheDocument();
     expect(screen.queryByText(NOTICE)).toBeNull();
-    expect(caches.data[POINTER]).toBe(CASE);
+    expect(caches.data).toMatchObject(AT_CASE);
   });
 
   it('"Open the record" goes to the case\'s page, then tells the host to read the case again', async () => {
@@ -836,7 +837,7 @@ describe('the answers of one opening that disagree', () => {
     expect(composer()).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Expand details' })).toBeInTheDocument();
     expect(screen.queryByText(DATELESS)).toBeNull();
-    expect(caches.data[POINTER]).toBe(CASE);
+    expect(caches.data).toMatchObject(AT_CASE);
     expect(useAppStore.getState().archivedCaseIds).toEqual({});
   });
 
@@ -902,10 +903,9 @@ describe('an undo while the first opening\'s messages are on their way', () => {
       return wire(200, { messages: ALL.slice(Number(searchParams.get('offset') ?? 0)), total_count: 8 });
     });
     Object.assign(caches.data, {
-      [POINTER]: CASE,
-      [CONVERSATION_CACHE_VERSION_KEY]: CONVERSATION_CACHE_VERSION,
-      conversations: { [CASE]: ALL.slice(0, 6).map((m, position) => ({
-        id: m.message_id, [m.role === 'user' ? 'question' : 'response']: m.content, timestamp: m.created_at, turn_number: m.turn_number, position })) },
+      ...AT_CASE,
+      ...storedState('stub-user', { conversations: { [CASE]: ALL.slice(0, 6).map((m, position) => ({
+        id: m.message_id, [m.role === 'user' ? 'question' : 'response']: m.content, timestamp: m.created_at, turn_number: m.turn_number, position })) } }),
     });
     await mount();
     expect(screen.getByText(NOTICE)).toBeInTheDocument();
@@ -920,7 +920,7 @@ describe('an undo while the first opening\'s messages are on their way', () => {
       expect(lines()).toEqual(ALL.map((m) => m.content));
       expect(composer()).toBeInTheDocument();
       expect(screen.queryByText(/This case was archived/)).toBeNull();
-      expect(caches.data[POINTER]).toBe(CASE);
+      expect(caches.data).toMatchObject(AT_CASE);
       await reopen();
     }
   });
@@ -938,7 +938,7 @@ it('the last-open pointer, written after the row said archived: removed all the 
   expect(screen.getByText(NOTICE)).toBeInTheDocument();
   expect(caches.data[POINTER]).toBeUndefined();
   await write.open();
-  expect(caches.set.mock.calls.some(([items]) => items[POINTER] === CASE)).toBe(true);
+  expect(caches.set.mock.calls.some(([items]) => items[POINTER]?.caseId === CASE)).toBe(true);
   expect(caches.data[POINTER]).toBeUndefined();
 });
 
@@ -981,8 +981,8 @@ describe('a page that no longer continues what is held', () => {
   };
   const kept = (id: string) => transcripts[id].map((m, position) => ({
     id: m.message_id, [m.role === 'user' ? 'question' : 'response']: m.content, timestamp: m.created_at, turn_number: m.turn_number, position }));
-  const store = (ids: string[]) => Object.assign(caches.data, {
-    [CONVERSATION_CACHE_VERSION_KEY]: CONVERSATION_CACHE_VERSION, conversations: Object.fromEntries(ids.map((id) => [id, kept(id)])) });
+  const store = (ids: string[]) => Object.assign(caches.data,
+    storedState('stub-user', { conversations: Object.fromEntries(ids.map((id) => [id, kept(id)])) }));
   /** The numbers of the case's lines on the page, in order. */
   const shown = (id: string) => [...(document.body.textContent ?? '').matchAll(new RegExp(`line (\\d+) of ${id}\\.`, 'g'))].map((m) => Number(m[1]));
   const upTo = (last: number, first = 1) => Array.from({ length: last - first + 1 }, (_, i) => first + i);
@@ -1027,7 +1027,7 @@ describe('a page that no longer continues what is held', () => {
     async function restored() {
       grow(CASE, 6);
       store([CASE]);
-      caches.data[POINTER] = CASE;
+      Object.assign(caches.data, AT_CASE);
       grow(CASE, 8);
       grow(OTHER, 2);
       first = gate();

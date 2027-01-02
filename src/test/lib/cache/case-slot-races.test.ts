@@ -13,7 +13,7 @@ import { createCase } from '@faultmaven/copilot-ui/lib/api';
 import type { UserCase } from '@faultmaven/copilot-ui/types/case';
 import { useAppStore } from '@faultmaven/copilot-ui/lib/state/store';
 import { clearSessionEnding } from '@faultmaven/copilot-ui/lib/state/session-epoch';
-import { OWNED_KEYS_INDEX_KEY, forgetClaim } from '@faultmaven/copilot-ui/lib/owned-storage';
+import { DATA_OWNER_KEY, OWNED_KEYS_INDEX_KEY, writeOnlyFor } from '@faultmaven/copilot-ui/lib/owned-storage';
 import { authManager } from '../../../extension/auth/auth-manager';
 
 vi.mock('@faultmaven/copilot-ui/lib/utils/logger', () => ({
@@ -49,7 +49,7 @@ type Hold = { entered: () => void; release: Promise<void> };
 
 /** A store whose next slot read, or next slot write, can be held open until released. */
 function holdableStore() {
-  const data = new Map<string, StoredValue>();
+  const data = new Map<string, StoredValue>([[DATA_OWNER_KEY, 'u1']]);
   let hold: Hold | null = null;
   let setHold: Hold | null = null;
   const store: HostStore = {
@@ -114,7 +114,7 @@ let s: ReturnType<typeof holdableStore>;
 beforeEach(async () => {
   vi.clearAllMocks();
   vi.restoreAllMocks();
-  forgetClaim();
+  writeOnlyFor('u1');
   s = holdableStore();
   setHostStore(s.store);
   setApiTransport({
@@ -249,7 +249,7 @@ describe('sign-out fences the slot', () => {
   // the next user signing in within the TTL was served them.
   it('a sidebar fetch in flight across a sign-out does not refill the slot', async () => {
     await caseCacheManager.setCachedCases([row('case-A')], caseCacheManager.currentGeneration());
-    useAppStore.setState({ currentUser: { id: 'user-a', username: 'alice', roles: ['user'] } } as never);
+    useAppStore.setState({ currentUser: { id: 'u1', username: 'alice', roles: ['user'] } } as never);
 
     const fetchGeneration = caseCacheManager.currentGeneration(); // the fetch goes out
     useAppStore.getState().applyHostAuthState(null);
