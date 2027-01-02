@@ -349,6 +349,8 @@ reconciled to its real id, or the lazy case its OWN send claimed (heard through
 `onLazyCaseClaimed` while that send is in flight), or that claim rolled back.
 Never widen this to "a send is in flight": the user can open another case
 meanwhile, and input a refused turn kept (#318) would follow them there.
+From a new chat's first send to its answer `activeCaseId` or `hasUnsavedNewChat`
+is always set: with neither, the panel unmounts the composer and its input is lost.
 Both submit paths resolve a stale
 `opt_case_*` (via the mapping, or a fresh real case) before POSTing a turn. Only
 **case** ids are swapped; a message keeps its `opt_msg_*` id until the delta

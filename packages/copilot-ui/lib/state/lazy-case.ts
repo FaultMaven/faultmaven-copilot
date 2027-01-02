@@ -184,12 +184,16 @@ export async function landLazyCase(optimisticId: string, newCase: UserCase, epoc
  * optimistic id. Clear it (which also removes `faultmaven_current_case`) and
  * reopen the new chat composer, but only while the panel still shows it. An
  * earlier try that may still be running may make the case: the list is reloaded.
+ * Resolves to whether the panel still showed it, so its composer has the input.
  */
-export async function abandonLazyCase(optimisticId: string, error: unknown, epoch: number): Promise<void> {
+export async function abandonLazyCase(optimisticId: string, error: unknown, epoch: number): Promise<boolean> {
   const store = useAppStore.getState();
-  if (store.activeCaseId === optimisticId) {
-    await store.setActiveCaseId(null);
+  const shown = store.activeCaseId === optimisticId;
+  if (shown) {
+    // First: while neither field says a chat is open, the composer is unmounted and its input lost.
     store.setHasUnsavedNewChat(true);
+    await store.setActiveCaseId(null);
   }
   if (error instanceof RequestInProgressError) void reloadDrivenCaseList(epoch);
+  return shown;
 }

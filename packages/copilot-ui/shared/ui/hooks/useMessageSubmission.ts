@@ -481,11 +481,12 @@ export function useMessageSubmission(onCaseChanged?: (caseId: string) => void) {
         log.error('Failed to create case', error);
         // Roll back the optimistic active-case state set above, while the
         // panel still shows it (`abandonLazyCase`).
-        await abandonLazyCase(optimisticCaseId, error, epoch);
+        const inputKept = await abandonLazyCase(optimisticCaseId, error, epoch);
         if (!(error instanceof SessionSwitchedError && epoch !== getEpoch())) showError(notSentError(
           { attachments: [], hasQuery: true },
           'The case could not be created.',
           error,
+          { inputKept },
         ));
         setSubmitting(false);
         return { sent: false };

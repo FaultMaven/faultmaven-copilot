@@ -403,7 +403,7 @@ export function useDataUpload(onCaseChanged?: (caseId: string) => void) {
           // nothing is stored, since a host that keeps the session throws
           // `CredentialUnavailableError` (faultmaven#1460, faultmaven#2167).
           // The question path shows the same.
-          showError(notSentError(unsent, generic, ensureError));
+          showError(notSentError(unsent, generic, ensureError, { inputKept: useAppStore.getState().activeCaseId === activeCaseId }));
         }
         return {
           success: false,
@@ -477,8 +477,8 @@ export function useDataUpload(onCaseChanged?: (caseId: string) => void) {
           // carries no HTTP response may still have created the case, and the
           // notice words that ambiguity the same way a failed turn does.
           // Back to the new chat composer, while the panel still shows it.
-          await abandonLazyCase(optimisticCaseId, error, epoch);
-          if (!(error instanceof SessionSwitchedError && epoch !== getEpoch())) showError(notSentError(unsent, 'The case could not be created.', error));
+          const inputKept = await abandonLazyCase(optimisticCaseId, error, epoch);
+          if (!(error instanceof SessionSwitchedError && epoch !== getEpoch())) showError(notSentError(unsent, 'The case could not be created.', error, { inputKept }));
           return {
             success: false,
             message: error instanceof Error ? error.message : 'Failed to create case',
