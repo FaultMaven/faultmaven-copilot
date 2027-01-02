@@ -669,6 +669,15 @@ export function UnifiedInputBar({
     }
   };
 
+  /**
+   * For the capture button and the cancel button, which are one element: each
+   * press turns it into the other, so the later clicks of a double click
+   * (`detail` 2 and up) would undo the first. The keyboard's `detail` is 0.
+   */
+  const onFirstClick = (press: () => void) => (e: React.MouseEvent) => {
+    if (e.detail < 2) press();
+  };
+
   // Remove handlers
   const handleRemoveFile = () => {
     setSelectedFile(null);
@@ -1067,9 +1076,7 @@ export function UnifiedInputBar({
           {isCapturingPage ? (
             <button
               type="button"
-              // The press that started the capture became this same button: the
-              // later clicks of a double click (`detail` 2 and up) do not end it.
-              onClick={(e) => { if (e.detail < 2) endCapture(); }}
+              onClick={onFirstClick(endCapture)}
               className="p-1.5 text-fm-accent rounded transition-colors"
               aria-label="Cancel page capture"
               title="Cancel capture"
@@ -1079,7 +1086,7 @@ export function UnifiedInputBar({
           ) : (
             <button
               type="button"
-              onClick={handlePageInjectClick}
+              onClick={onFirstClick(handlePageInjectClick)}
               // Deliberately NOT gated on whether capture is supported: a
               // disabled button explains nothing. See handlePageInjectClick.
               disabled={isProcessing || disableAttachments}

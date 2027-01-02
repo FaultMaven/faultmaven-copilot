@@ -642,6 +642,19 @@ describe('UnifiedInputBar — a page is attached only by the capture that is awa
     expect(pages()).toEqual(attached);
   });
 
+  it('the second click of a double click on the cancel button does not start another capture', async () => {
+    const { captures } = mount();
+    const button = screen.getByRole('button', { name: /analyze current page/i });
+    fireEvent.click(button, { detail: 1 });
+    fireEvent.click(button, { detail: 1 });
+    expect(button).toHaveAccessibleName('Analyze current page'); // The same element.
+    fireEvent.click(button, { detail: 2 });
+    expect(capturing()).toBe(false);
+    expect(captures).toHaveLength(1);
+    await captures[0].returns('one');
+    expect(pages()).toEqual([]);
+  });
+
   it('a cancelled capture that fails shows no error', async () => {
     const { captures } = mount();
     capture();
