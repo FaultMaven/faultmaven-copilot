@@ -50,15 +50,22 @@ interface ChatInterfaceProps {
   setActiveCase?: (updater: (prev: UserCase | null) => UserCase | null) => void;
 }
 
-/** Where the composer stands, or the notice in its place. As one gives way to the other for the same case, focus inside goes to the other, not to <body>. */
+/**
+ * Where the composer stands, or a notice in its place. When what had focus in it goes as one gives way
+ * to the other, or to another notice, for the same case, what stands there now takes focus, not <body>.
+ */
 class InputArea extends React.Component<React.PropsWithChildren<{ caseId?: string; readOnly: boolean }>> {
   private area = React.createRef<HTMLDivElement>();
   getSnapshotBeforeUpdate(before: InputArea['props']) {
     const { caseId, readOnly } = this.props;
-    return before.caseId === caseId && before.readOnly !== readOnly && this.area.current!.contains(document.activeElement);
+    return before.caseId === caseId && (before.readOnly || readOnly) && this.area.current!.contains(document.activeElement);
   }
   componentDidUpdate(_props: InputArea['props'], _state: unknown, hadFocus: boolean) {
-    if (hadFocus) this.area.current?.querySelector<HTMLElement>(this.props.readOnly ? '[role="note"]' : '[aria-label="Type your message"]')?.focus();
+    const area = this.area.current!;
+    if (!hadFocus || area.contains(document.activeElement)) return;
+    const now = area.querySelector<HTMLElement>(this.props.readOnly ? '[role="note"]' : '[aria-label="Type your message"]');
+    now?.focus({ preventScroll: true });
+    if (now instanceof HTMLTextAreaElement) now.setSelectionRange(now.value.length, now.value.length); // Else it types before what is there.
   }
   render() {
     return <div ref={this.area} className="flex-shrink-0">{this.props.children}</div>;
@@ -194,7 +201,7 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
       {readOnly && (
         <div
           role="note"
-          tabIndex={-1} // For `InputArea` alone: a screen reader reads what has focus.
+          tabIndex={-1} // Takes focus from `InputArea`.
           className="flex-shrink-0 px-4 py-3 border-t border-fm-border bg-fm-surface text-xs text-fm-text-tertiary"
         >
           {readOnlyNotice}

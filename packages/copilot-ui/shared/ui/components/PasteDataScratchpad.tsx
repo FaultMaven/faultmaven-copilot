@@ -9,7 +9,7 @@
  * chat box lands here while it is open, and Send carries what it holds (#327).
  */
 
-import React, { useRef, useEffect } from 'react';
+import React from 'react';
 import { stripBlankEdgeLines } from '../../../lib/utils/pasted-data';
 
 export interface PasteDataScratchpadProps {
@@ -21,8 +21,8 @@ export interface PasteDataScratchpadProps {
   onClose: () => void;
   /** The placeholder while empty: the output an offer asked for (#328). */
   hint?: string;
-  /** Each change moves focus into the textarea (an offer opening it again, #328). */
-  focusSignal?: number;
+  /** For the composer, which focuses it as it is opened: not when it only comes back with the composer. */
+  textareaRef: React.Ref<HTMLTextAreaElement>;
 }
 
 export function PasteDataScratchpad({
@@ -32,15 +32,8 @@ export function PasteDataScratchpad({
   onClear,
   onClose,
   hint,
-  focusSignal = 0,
+  textareaRef,
 }: PasteDataScratchpadProps) {
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-
-  // Focus the textarea on mount, and again whenever the composer asks.
-  useEffect(() => {
-    textareaRef.current?.focus();
-  }, [focusSignal]);
-
   const handleDone = () => {
     // Not `trim()`: the first line's indentation is part of the data. What the
     // textpad shows IS the paste, so an emptied textpad stages none.

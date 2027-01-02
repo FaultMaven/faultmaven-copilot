@@ -17,6 +17,7 @@ import { queryClient } from '@faultmaven/copilot-ui/lib/api/query-client';
 import { caseCacheManager } from '@faultmaven/copilot-ui/lib/cache/case-cache';
 import { pendingOpsManager } from '@faultmaven/copilot-ui/lib/optimistic';
 import { memoryManager } from '@faultmaven/copilot-ui/lib/utils/memory-manager';
+import { DRIVER_READ_ONLY_NOTICE } from '@faultmaven/copilot-ui/lib/cases/driver';
 import { unsentOf } from '@faultmaven/copilot-ui/shared/ui/components/UnsentList';
 import { openCase, storedState } from '../../support/stored-state';
 import { createStubHost } from '../../support/host';
@@ -786,13 +787,13 @@ describe('the host says that the case is archived', () => {
   /** The panel in a host that can change its word: `initialCase` stays, as the Dashboard's does. */
   async function inHost(first: { archived?: boolean; initialCase?: InitialCase; wrapper?: typeof React.StrictMode } = {}) {
     const initialCase = 'initialCase' in first ? first.initialCase : { kind: 'existing' as const, caseId: CASE };
-    const panel = (archived: boolean | undefined, onOpenRecord = say) =>
-      <CopilotPanel host={caches.host} initialCase={initialCase} archived={archived} onOpenRecord={onOpenRecord} onCaseChanged={onCaseChanged} />;
+    const panel = (archived: boolean | undefined, onOpenRecord = say, readOnly?: boolean) =>
+      <CopilotPanel host={caches.host} initialCase={initialCase} archived={archived} readOnly={readOnly} onOpenRecord={onOpenRecord} onCaseChanged={onCaseChanged} />;
     const view = render(panel(first.archived), { wrapper: first.wrapper });
     await settle();
     await settle();
-    return async (archived: boolean | undefined, onOpenRecord?: typeof say) => {
-      view.rerender(panel(archived, onOpenRecord));
+    return async (archived: boolean | undefined, onOpenRecord?: typeof say, readOnly?: boolean) => {
+      view.rerender(panel(archived, onOpenRecord, readOnly));
       await settle();
       await settle();
     };
@@ -941,6 +942,118 @@ describe('the host says that the case is archived', () => {
       archiveIt();
       await refuseContent();
       expect(screen.getByRole('note')).toHaveFocus();
+    });
+
+    /** What the panel finds as it reads the case again. */
+    const found = async (now: Record<string, unknown>) => {
+      row = { ...row, ...now };
+      await act(async () => { await useAppStore.getState().readCaseBack(CASE); });
+      await settle();
+    };
+    const note = () => screen.getByRole('note');
+
+    it('in the message box as a delete of the case starts: on the notice, and back as it ends', async () => {
+      await inHost();
+      box().focus();
+      await found({ deleting: true });
+      expect(note()).toHaveTextContent('This case is being deleted');
+      expect(note()).toHaveFocus();
+      await found({ deleting: false });
+      expect(box()).toHaveFocus();
+    });
+
+    it('in the message box as somebody else gets to drive the case: on the notice, and back with the case', async () => {
+      const tell = await inHost();
+      box().focus();
+      await tell(false, say, true); // Each host passes what it reads of the driver so.
+      expect(note()).toHaveTextContent(DRIVER_READ_ONLY_NOTICE);
+      expect(note()).toHaveFocus();
+      await tell(false, say, false);
+      expect(box()).toHaveFocus();
+    });
+
+    it.each([
+      ['"Open the record"', () => record()],
+      ['the "Not sent" list', () => notSent().getByLabelText('Message')],
+    ])('on %s, and the archive is undone for a reader who does not drive the case: on the notice that follows', async (_where, from) => {
+      const tell = await inHost();
+      type('half a thought');
+      await tell(true);
+      from().focus();
+      row = { ...LIVE_ROW };
+      await tell(false, say, true);
+      expect(note()).toHaveTextContent(DRIVER_READ_ONLY_NOTICE);
+      expect(note()).toHaveFocus();
+    });
+
+    it('on "Open the record" as a delete starts: on the notice that follows; what has focus and stays keeps it, untouched', async () => {
+      const tell = await inHost();
+      type('half a thought');
+      await tell(true);
+      record().focus();
+      await found({ deleting: true });
+      expect(note()).toHaveTextContent('This case is being deleted');
+      expect(note()).toHaveFocus();
+
+      const given = vi.spyOn(HTMLElement.prototype, 'focus');
+      await found({ deleting: false });
+      expect(record()).toBeInTheDocument();
+      expect(note()).toHaveFocus();
+      const listed = notSent().getByLabelText('Message');
+      listed.focus();
+      given.mockClear();
+      await found({ deleting: true });
+      expect(listed).toHaveFocus();
+      expect(given).not.toHaveBeenCalled();
+      given.mockRestore();
+    });
+
+    it.each([
+      ['the notice itself', () => note()],
+      ['the "Not sent" list', () => notSent().getByLabelText('Message')],
+    ])('on %s as it is undone: in the message box, after what it holds; the page is not scrolled', async (_where, from) => {
+      const given = vi.spyOn(HTMLElement.prototype, 'focus');
+      const tell = await inHost();
+      type('half a thought');
+      box().focus();
+      given.mockClear();
+      await tell(true);
+      expect(given.mock.calls).toEqual([[{ preventScroll: true }]]);
+      from().focus();
+      given.mockClear();
+      await undo(tell);
+      expect(box()).toHaveFocus();
+      expect(box()).toMatchObject({ value: 'half a thought', selectionStart: 14, selectionEnd: 14 });
+      expect(given.mock.calls).toEqual([[{ preventScroll: true }]]);
+      given.mockRestore();
+    });
+
+    it.each([
+      ['in the page around the panel: it stays', () => outside(), (at: HTMLElement) => at],
+      ['on "Open the record": in the message box', () => record(), () => box()],
+    ])('"Paste data" is open across the archive and its undo, focus %s', async (_what, from, to) => {
+      row = { ...LIVE_ROW, state: 'investigating', closure_reason: null, closed_at: null }; // A closed case takes no data.
+      const tell = await inHost();
+      fireEvent.click(screen.getByRole('button', { name: 'Paste data' }));
+      const paste = () => screen.getByLabelText('Paste data content');
+      expect(paste()).toHaveFocus();
+      fireEvent.change(paste(), { target: { value: 'ERROR disk full' } });
+      await tell(true);
+      const at = from();
+      at.focus();
+      await tell(false);
+      expect(paste()).toHaveValue('ERROR disk full');
+      expect(to(at)).toHaveFocus();
+    });
+
+    it('on what is staged for a live case, as its turn lands and takes it away: not moved', async () => {
+      row = { ...LIVE_ROW, state: 'investigating', closure_reason: null, closed_at: null };
+      await inHost();
+      fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [new File(['x'], 'disk.log', { type: 'text/plain' })] } });
+      screen.getByRole('button', { name: 'Remove file' }).focus();
+      await ask('read this');
+      expect(screen.queryByRole('button', { name: 'Remove file' })).toBeNull();
+      expect(document.body).toHaveFocus();
     });
 
     it('in the page around the panel, or nowhere: it stays, both ways', async () => {

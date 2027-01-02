@@ -264,7 +264,7 @@ export function UnifiedInputBar({
   /** The open textpad's placeholder when a data-box action opened it; else its own. */
   const [textpadHint, setTextpadHint] = useState<string | null>(null);
   const [pasteUndo, setPasteUndo] = useState<PasteUndo | null>(null);
-  /** Moves when an offer asks for the textpad, so an open one takes focus. */
+  /** Moves each time the textpad is asked for, which then takes focus. */
   const [textpadFocusSignal, setTextpadFocusSignal] = useState(0);
 
   // One busy predicate for everything that stages data. A turn in flight still
@@ -283,6 +283,10 @@ export function UnifiedInputBar({
 
   // Refs
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const textpadRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (textpadFocusSignal > 0) textpadRef.current?.focus();
+  }, [textpadFocusSignal]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dropZoneRef = useRef<HTMLDivElement>(null);
   /** Where the caret goes once the box shows text put back by the undo. */
@@ -712,6 +716,7 @@ export function UnifiedInputBar({
     setPasteDraft(stagedPastedContent);
     setTextpadHint(null);
     setShowPasteScratchpad(true);
+    setTextpadFocusSignal((n) => n + 1);
   };
 
   // The data-box action (#328). The textpad opens holding what it held, staged
@@ -730,7 +735,6 @@ export function UnifiedInputBar({
       setPasteDraft(next);
       setTextpadHint(hint ?? null);
       setShowPasteScratchpad(true);
-      // A textpad already open keeps its place but takes focus; a new one focuses on mount.
       setTextpadFocusSignal((n) => n + 1);
       log.debug('Data box opened from an offer', { prefillLines: countLines(data), held: held !== '' });
     },
@@ -1062,7 +1066,7 @@ export function UnifiedInputBar({
           onClear={() => setStagedPastedContent("")}
           onClose={() => setShowPasteScratchpad(false)}
           hint={textpadHint ?? undefined}
-          focusSignal={textpadFocusSignal}
+          textareaRef={textpadRef}
         />
       )}
 
