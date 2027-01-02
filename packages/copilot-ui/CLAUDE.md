@@ -208,7 +208,12 @@ composer's text, paste, page and file, and what the failed operations carried.
 So both turn hooks fail the operation of a turn refused this way and do not
 remove it; the manager drops no failed operation of a case it knows to be
 archived by age (`setCaseArchived`, set by a refusal and by each row read). The host is NOT told (its page
-would replace the panel), only "Open the record" tells it. 503
+would replace the panel), only "Open the record" tells it: through `onOpenRecord` alone
+where the host passes it, else by going to the case's page and `onCaseChanged`.
+The host's own word (`archived`, about the case of `initialCase`) shows that case the same
+way while it is open. It is derived in the render and stored nowhere, so neither a row that
+reads live nor a failed read takes it back; each change of it reads the row once. In a
+component ask `useOpenCaseArchived`. 503
 `CASE_ARCHIVE_IN_PROGRESS` → `CaseArchiveInProgressError`: nothing ran, never
 sent again by itself, the Retry sends the same key. The sentences and the rule
 "due" are `lib/cases/archive.ts`; `archives_at` moves with a turn, so
@@ -528,6 +533,14 @@ The keys older builds used are never read, and are removed after the hydrate. Tw
    stuck spinner or a turn that would duplicate on delta fetch.
 2. **`pendingOperations` is never persisted** — its closures cannot survive
    JSON; `pendingOpsManager` is the in-session source of truth.
+
+**A case that is deleted, or found gone, is forgotten** (`forgetStoredCase`,
+`lib/state/forget-case.ts`; exported for a host that deletes one itself): it alone leaves
+the stored state, the last-open pointer and the cached list, under every id it had, and the
+page's memory. Each save leaves it out from then on (`forgottenCases`), so an answer that
+lands later puts nothing back; a row read after that which finds it ends this. A new stored
+value that says something of a case is added there. Another open page that still holds the
+case can save it again until it finds it gone.
 
 Growth is bounded by capping the number of conversations and the messages within
 each to recent turns. That is safe because the rows that are kept keep their

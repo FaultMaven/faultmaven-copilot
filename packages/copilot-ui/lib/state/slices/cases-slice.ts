@@ -24,10 +24,11 @@ import { inServerOrder } from '../server-order';
 import { sourcesToShow } from '../turn-sources';
 import type { StoreState } from '../store';
 import { ownedStorage, writingFor } from '../../owned-storage';
-import { CURRENT_CASE_KEY } from '../stored-state';
+import { CURRENT_CASE_KEY, forgottenCases } from '../stored-state';
 import { CaseArchivedError, CaseNotFoundError } from '../../errors/types';
 import { ErrorClassifier } from '../../errors/classifier';
 import { reloadDrivenCaseList } from '../case-list-reload';
+import { forgetGoneCase, withoutServed } from '../forget-case';
 import { endNewChat, endNewChatUnlessItClaimed } from '../lazy-case';
 import { nextDeletingReread } from '../../cases/deleting';
 
@@ -232,7 +233,7 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
     schedule(null); // holds the case's slot synchronously: no second chain
   };
 
-  /** THE single writer of this key. It serves a reload alone, so a write that fails is logged and nobody's work fails with it. */
+  /** THE single writer of this key; `forget-case.ts` only removes it. It serves a reload alone, so a write that fails is logged and nobody's work fails with it. */
   const storeOpenCase = async (caseId: string | null): Promise<void> => {
     const owner = writingFor();
     try {
@@ -254,11 +255,7 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
   const forgetArchived = async (caseId: string, epoch: number): Promise<void> => {
     if (opening?.caseId === caseId) await opening.writes;
     if (epoch !== getEpoch() || (get().activeCase?.case_id === caseId && !get().activeCase?.archive)) return;
-    set((state) => {
-      const { [caseId]: held, ...conversations } = state.conversations;
-      const unsent = (held ?? []).filter((item) => !isCommittedMessage(item));
-      return { conversations: unsent.length > 0 ? { ...conversations, [caseId]: unsent } : conversations };
-    });
+    set((state) => ({ conversations: withoutServed(state.conversations, new Set([caseId])) }));
     if (get().activeCaseId === caseId) await storeOpenCase(null);
   };
 
@@ -585,6 +582,7 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
       if (isOptimisticId(resolvedCaseId)) return { kind: 'unread' }; // no backend row yet
 
       const epoch = getEpoch();
+      const forgotten = forgottenCases.has(resolvedCaseId);
       try {
         // Single-case GET: always fresh, immune to list pagination (a case
         // ranked beyond the first list page would never be found there), and
@@ -595,6 +593,8 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
           log.info('Session changed during case refresh — discarding', { caseId });
           return { kind: 'unread' };
         }
+        // Asked for after it was forgotten, and there: readable again.
+        if (forgotten) forgottenCases.delete(resolvedCaseId);
 
         // A denial means "another account drives this case". A fresh row that
         // names the viewer as its driver (the case was handed back) retires it,
@@ -681,6 +681,7 @@ export const createCasesSlice: StateCreator<StoreState, [], [], CasesSlice> = (s
             set({ activeCase: null, hasUnsavedNewChat: false, goneCaseNotice: { caseId: resolvedCaseId } });
             void get().setActiveCaseId(null);
           }
+          forgetGoneCase(resolvedCaseId);
           void reloadDrivenCaseList(epoch);
           return { kind: 'gone' };
         }

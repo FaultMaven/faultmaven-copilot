@@ -13,8 +13,7 @@ import { UserCase, TurnIntent, QuerySource } from '../../../lib/api';
 import { createLogger } from '../../../lib/utils/logger';
 import { DRIVER_READ_ONLY_NOTICE } from '../../../lib/cases/driver';
 import { OPEN_RECORD_LABEL } from '../../../lib/cases/archive';
-import { useAppStore } from '../../../lib/state/store';
-import { openCaseArchived } from '../../../lib/state/slices/cases-slice';
+import { useOpenCaseArchived } from '../hooks/useOpenCaseArchived';
 import { unsentOf } from './UnsentList';
 
 const log = createLogger('ChatInterface');
@@ -73,7 +72,7 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
   setActiveCase
 }) => {
   const currentMessages = activeCaseId ? conversations[activeCaseId] || [] : [];
-  const archived = useAppStore(openCaseArchived);
+  const archived = useOpenCaseArchived();
 
   // Check if interaction is allowed — terminal cases allow text Q&A but not evidence
   const isTerminal = !!activeCase && (activeCase.state === 'resolved' || activeCase.state === 'closed');

@@ -76,6 +76,8 @@ export type { ApiTransport } from './lib/api/transport';
 
 /** The host's word that an account has signed out, with or without a panel mounted. */
 export { accountSignedOut } from './lib/state/store';
+/** For a host that deleted a case: nothing of it stays stored in this browser, and every other case does. */
+export { forgetStoredCase } from './lib/state/forget-case';
 
 /**
  * WHICH keys a FaultMaven session occupies — and therefore what ending one

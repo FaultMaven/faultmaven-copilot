@@ -779,6 +779,150 @@ describe('a rename that fails', () => {
   });
 });
 
+describe('the host says that the case is archived', () => {
+  const WORD = 'This case was archived and is read-only.';
+  const OTHER = { ...LIVE_ROW, case_id: 'case-2', title: 'Slow API', state: 'investigating' };
+  const say = vi.fn();
+  /** The panel in a host that can change its word: `initialCase` stays, as the Dashboard's does. */
+  async function inHost(first: { archived?: boolean; initialCase?: InitialCase } = {}) {
+    const initialCase = 'initialCase' in first ? first.initialCase : { kind: 'existing' as const, caseId: CASE };
+    const panel = (archived: boolean | undefined, onOpenRecord = say) =>
+      <CopilotPanel host={caches.host} initialCase={initialCase} archived={archived} onOpenRecord={onOpenRecord} onCaseChanged={onCaseChanged} />;
+    const view = render(panel(first.archived));
+    await settle();
+    await settle();
+    return async (archived: boolean | undefined, onOpenRecord?: typeof say) => {
+      view.rerender(panel(archived, onOpenRecord));
+      await settle();
+      await settle();
+    };
+  }
+  const type = (text: string) => fireEvent.change(screen.getByLabelText('Type your message'), { target: { value: text } });
+  const shownArchived = () => {
+    expect(composer()).toBeNull();
+    expect(screen.queryByRole('button', { name: /send|retry|paste/i })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Open the record' })).toBeInTheDocument();
+  };
+  beforeEach(() => {
+    say.mockReset();
+    answers['GET /api/v1/cases/case-2'] = () => wire(200, OTHER);
+    answers['GET /api/v1/cases/case-2/messages'] = () => wire(200, { messages: [], total_count: 0 });
+    answers['GET /api/v1/cases/case-2/ui'] = () => wire(200, { case_id: 'case-2', state: 'investigating', title: 'Slow API', current_turn: 0 });
+  });
+
+  it.each([
+    ['says live', null],
+    ['fails', serverDown],
+  ])('the panel\'s own read %s: read-only all the same, until the host says otherwise; what was typed is there all along', async (_read, answer) => {
+    const tell = await inHost();
+    type('half a question');
+    if (answer) answers[`GET ${CASE_PATH}`] = answer;
+    const before = requests(CASE_PATH).length;
+    await tell(true);
+    shownArchived();
+    expect(screen.getByRole('note')).toHaveTextContent(WORD);
+    expect(notSent().getByLabelText('Message')).toHaveValue('half a question');
+    expect(screen.getByText('The log volume grew.')).toBeInTheDocument();
+    expect(requests(CASE_PATH)).toHaveLength(before + 1);
+    await tell(true);
+    expect(requests(CASE_PATH)).toHaveLength(before + 1);
+
+    await refuseContent(); // Read live once more, or not at all.
+    await act(async () => { await useAppStore.getState().readCaseBack(CASE); });
+    shownArchived();
+
+    const told = requests(CASE_PATH).length;
+    await tell(false);
+    expect(requests(CASE_PATH)).toHaveLength(told + 1);
+    expect(screen.getByLabelText('Type your message')).toHaveValue('half a question');
+    expect(screen.queryByText(WORD)).toBeNull();
+  });
+
+  it('the panel\'s own read says so too: its date, its kept messages go, a refused question stays', async () => {
+    const tell = await inHost();
+    answers[`POST ${CASE_PATH}/turns`] = serverDown;
+    await ask('is it the audit log?');
+    archiveIt();
+    await tell(true);
+    shownArchived();
+    expect(screen.getByRole('note')).toHaveTextContent(NOTICE);
+    await waitFor(() => expect(screen.queryByText('The log volume grew.')).toBeNull());
+    expect(screen.getByText('is it the audit log?')).toBeInTheDocument();
+    expect(caches.data[POINTER]).toBeUndefined();
+  });
+
+  it('from the start: one read of the row, and no composer on the way', async () => {
+    row = { ...LIVE_ROW, state: 'investigating', closure_reason: null, closed_at: null };
+    const composers = vi.fn();
+    const seen = new MutationObserver(() => { if (composer()) composers(); });
+    seen.observe(document.body, { childList: true, subtree: true });
+    await inHost({ archived: true });
+    shownArchived();
+    seen.disconnect();
+    expect(composers).not.toHaveBeenCalled();
+    expect(requests(CASE_PATH)).toHaveLength(1);
+  });
+
+  it('an undo: read-only until the panel has read the row itself, then whole', async () => {
+    const tell = await inHost();
+    archiveIt();
+    await tell(true);
+    const read = gate();
+    rowHeld = read.held;
+    row = { ...LIVE_ROW };
+    await tell(false);
+    shownArchived();
+    await read.open();
+    await settle();
+    expect(composer()).toBeInTheDocument();
+    expect(screen.getByText('The log volume grew.')).toBeInTheDocument();
+  });
+
+  it('a failed upload, and a row that reads live: its paste is listed, however old', async () => {
+    row = { ...LIVE_ROW, state: 'investigating', closure_reason: null, closed_at: null };
+    const tell = await inHost();
+    answers[`POST ${CASE_PATH}/turns`] = serverDown;
+    await upload('ERROR disk full', 'read this');
+    await tell(true);
+    await act(async () => { await useAppStore.getState().readCaseBack(CASE); });
+    pendingOpsManager.cleanup(-1);
+    await reopen();
+    expect(notSent().getByLabelText('Pasted text')).toHaveValue('ERROR disk full');
+    shownArchived();
+  });
+
+  it('another case open in the panel is live, and coming back is not', async () => {
+    const tell = await inHost();
+    await tell(true);
+    act(() => useAppStore.getState().handleCaseSelect('case-2'));
+    await settle();
+    expect(composer()).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Open the record' })).toBeNull();
+    await reopen();
+    shownArchived();
+  });
+
+  it.each([['a new chat', { kind: 'new' } as const], ['nothing', undefined]])('of a panel opened on %s: it names no case, and nothing changes', async (_what, initialCase) => {
+    const tell = await inHost({ initialCase });
+    await reopen();
+    const before = requests(CASE_PATH).length;
+    await tell(true);
+    expect(composer()).toBeInTheDocument();
+    expect(requests(CASE_PATH)).toHaveLength(before);
+  });
+
+  it('"Open the record" calls the host\'s own way, the one it has now, and nothing else', async () => {
+    const tell = await inHost({ archived: true });
+    const later = vi.fn();
+    await tell(true, later);
+    fireEvent.click(screen.getByRole('button', { name: 'Open the record' }));
+    expect(later.mock.calls).toEqual([[CASE]]);
+    expect(say).not.toHaveBeenCalled();
+    expect(caches.dashboard).not.toHaveBeenCalled();
+    expect(onCaseChanged).not.toHaveBeenCalled();
+  });
+});
+
 async function menu(item: string) {
   fireEvent.click(screen.getByRole('button', { name: 'Menu for Disk pressure' }));
   await act(async () => { fireEvent.click(screen.getByText(item)); });

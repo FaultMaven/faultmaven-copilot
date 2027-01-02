@@ -105,15 +105,39 @@ export async function readStoredState(userId: string, store: Pick<HostStore, 'ge
   return ownState((await store.get([STORED_STATE_KEY]))[STORED_STATE_KEY], userId);
 }
 
-/** Replace the whole of it: the panel's ordinary save. */
-export function saveStoredState(userId: string, state: PanelState): Promise<void> {
-  return ownedStorage.set({ [STORED_STATE_KEY]: named(userId, state) }, userId);
+/** The cases this page has forgotten (`forget-case.ts`), by every id it had for them: an answer that lands later is not saved. */
+export const forgottenCases = new Set<string>();
+
+/** `held`, by case id, without `ids`: the same object when it has none of them. */
+export const leaveOut = <T>(held: Record<string, T>, ids: ReadonlySet<string>): Record<string, T> =>
+  Object.keys(held).some((id) => ids.has(id)) ? Object.fromEntries(Object.entries(held).filter(([id]) => !ids.has(id))) : held;
+
+/** `state` without the cases in `ids`, which gains the optimistic ids that `state` maps to them. */
+export function withoutCases(state: PanelState, ids: Set<string>): PanelState {
+  const { optimisticToReal, realToOptimistic } = state.idMappings;
+  for (const [optimistic, real] of Object.entries(optimisticToReal)) if (ids.has(real)) ids.add(optimistic);
+  return {
+    conversations: leaveOut(state.conversations, ids),
+    conversationTitles: leaveOut(state.conversationTitles, ids),
+    titleSources: leaveOut(state.titleSources, ids),
+    pinnedCases: state.pinnedCases.filter((id) => !ids.has(id)),
+    idMappings: { optimisticToReal: leaveOut(optimisticToReal, ids), realToOptimistic: leaveOut(realToOptimistic, ids) },
+  };
 }
 
+/** Replace the whole of it, but for the cases forgotten here: the panel's ordinary save. */
+export function saveStoredState(userId: string, state: PanelState): Promise<void> {
+  return ownedStorage.set({ [STORED_STATE_KEY]: named(userId, withoutCases(state, forgottenCases)) }, userId);
+}
+
+/** What a change is given where nothing is stored for the account: given back, nothing is written. */
+export const NOTHING_STORED: PanelState = { conversations: {}, conversationTitles: {}, titleSources: {}, pinnedCases: [], idMappings: { optimisticToReal: {}, realToOptimistic: {} } };
 /** Change what is stored for `userId`, the one way to do so in part: read, changed and written in one turn of the lock. */
 export function changeStoredState(userId: string, change: (held: PanelState) => PanelState): Promise<void> {
-  const nothing: PanelState = { conversations: {}, conversationTitles: {}, titleSources: {}, pinnedCases: [], idMappings: { optimisticToReal: {}, realToOptimistic: {} } };
-  return ownedStorage.change(STORED_STATE_KEY, (stored) => named(userId, change(ownState(stored, userId) ?? nothing)), userId);
+  return ownedStorage.change(STORED_STATE_KEY, (stored) => {
+    const next = change(ownState(stored, userId) ?? NOTHING_STORED);
+    return next === NOTHING_STORED ? stored : named(userId, next);
+  }, userId);
 }
 
 /** The case `userId` had open. A bare id, as older builds stored it, names nobody and is ignored. */

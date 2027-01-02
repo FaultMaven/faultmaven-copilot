@@ -150,12 +150,15 @@ export const ownedStorage = {
     await changeStore(writer, keys, (store) => store.remove(keys));
   },
 
-  /** Read `key`, change what it holds and write it, in one turn of the lock. */
+  /** Read `key`, change what it holds and write it, in one turn of the lock. Given back as it was, it is not written; `undefined` removes it. */
   async change(key: string, change: (held: StoredValue) => StoredValue, writer = account): Promise<void> {
     await changeStore(writer, [key], async (store) => {
       const held = (await store.get([key]))[key];
+      const next = change(held);
+      if (next === held) return;
+      if (next === undefined) return store.remove([key]);
       await registerIn(store, [key]);
-      await store.set({ [key]: change(held) });
+      await store.set({ [key]: next });
     });
   },
 } satisfies Omit<HostStore, 'subscribe'> & Record<string, unknown>;

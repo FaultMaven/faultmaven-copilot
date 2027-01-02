@@ -248,6 +248,16 @@ export class CaseCacheManager {
         void this.serialized(() => this.removeSlot());
     }
 
+    /** Take one case out of `owner`'s page, also with nobody claimed for. A list asked for before can still have it: it is not stored. */
+    async forgetCase(caseId: string, owner: string): Promise<void> {
+        this.generation++;
+        await this.serialized(() => ownedStorage.change(CACHE_KEY, (held) => {
+            const slot = held as CachedCaseList | undefined;
+            return slot?.owner === owner && slot.cases.some((row) => row.case_id === caseId)
+                ? { ...slot, cases: slot.cases.filter((row) => row.case_id !== caseId) } : held;
+        }, owner));
+    }
+
     /** `invalidateCache` from inside the queue, which must not wait on itself. */
     private async discardSlot(): Promise<void> {
         this.generation++;
