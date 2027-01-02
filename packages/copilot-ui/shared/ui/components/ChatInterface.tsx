@@ -50,6 +50,21 @@ interface ChatInterfaceProps {
   setActiveCase?: (updater: (prev: UserCase | null) => UserCase | null) => void;
 }
 
+/** Where the composer stands, or the notice in its place. As one gives way to the other for the same case, focus inside goes to the other, not to <body>. */
+class InputArea extends React.Component<React.PropsWithChildren<{ caseId?: string; readOnly: boolean }>> {
+  private area = React.createRef<HTMLDivElement>();
+  getSnapshotBeforeUpdate(before: InputArea['props']) {
+    const { caseId, readOnly } = this.props;
+    return before.caseId === caseId && before.readOnly !== readOnly && this.area.current!.contains(document.activeElement);
+  }
+  componentDidUpdate(_props: InputArea['props'], _state: unknown, hadFocus: boolean) {
+    if (hadFocus) this.area.current?.querySelector<HTMLElement>(this.props.readOnly ? '[role="note"]' : '[aria-label="Type your message"]')?.focus();
+  }
+  render() {
+    return <div ref={this.area} className="flex-shrink-0">{this.props.children}</div>;
+  }
+}
+
 export const ChatInterface: React.FC<ChatInterfaceProps> = ({
   activeCaseId,
   activeCase,
@@ -175,9 +190,11 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
           write. A disabled composer says "you may write here, later", which is
           not what a case someone else drives means, and the upload affordance beside
           it would still be there to press. */}
+      <InputArea caseId={activeCaseId} readOnly={readOnly === true}>
       {readOnly && (
         <div
           role="note"
+          tabIndex={-1} // For `InputArea` alone: a screen reader reads what has focus.
           className="flex-shrink-0 px-4 py-3 border-t border-fm-border bg-fm-surface text-xs text-fm-text-tertiary"
         >
           {readOnlyNotice}
@@ -220,6 +237,7 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
         }
       />
       )}
+      </InputArea>
     </div>
   );
 };

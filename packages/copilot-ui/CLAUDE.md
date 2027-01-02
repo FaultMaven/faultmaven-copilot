@@ -233,7 +233,9 @@ where the host passes it, else by going to the case's page and `onCaseChanged`.
 The host's own word (`archived`, about the case of `initialCase`) shows that case the same
 way while it is open. It is derived in the render and stored nowhere, so neither a row that
 reads live nor a failed read takes it back; each change of it reads the row once. In a
-component ask `useOpenCaseArchived`. 503
+component ask `useOpenCaseArchived`. As the composer gives way to a read-only notice for the
+same case, or the notice to the composer, focus inside goes to the other (`InputArea`,
+`ChatInterface.tsx`); focus anywhere else is not moved. 503
 `CASE_ARCHIVE_IN_PROGRESS` → `CaseArchiveInProgressError`: nothing ran, never
 sent again by itself, the Retry sends the same key. The sentences and the rule
 "due" are `lib/cases/archive.ts`; `archives_at` moves with a turn, so

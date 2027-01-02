@@ -784,11 +784,11 @@ describe('the host says that the case is archived', () => {
   const OTHER = { ...LIVE_ROW, case_id: 'case-2', title: 'Slow API', state: 'investigating' };
   const say = vi.fn();
   /** The panel in a host that can change its word: `initialCase` stays, as the Dashboard's does. */
-  async function inHost(first: { archived?: boolean; initialCase?: InitialCase } = {}) {
+  async function inHost(first: { archived?: boolean; initialCase?: InitialCase; wrapper?: typeof React.StrictMode } = {}) {
     const initialCase = 'initialCase' in first ? first.initialCase : { kind: 'existing' as const, caseId: CASE };
     const panel = (archived: boolean | undefined, onOpenRecord = say) =>
       <CopilotPanel host={caches.host} initialCase={initialCase} archived={archived} onOpenRecord={onOpenRecord} onCaseChanged={onCaseChanged} />;
-    const view = render(panel(first.archived));
+    const view = render(panel(first.archived), { wrapper: first.wrapper });
     await settle();
     await settle();
     return async (archived: boolean | undefined, onOpenRecord?: typeof say) => {
@@ -909,6 +909,73 @@ describe('the host says that the case is archived', () => {
     await tell(true);
     expect(composer()).toBeInTheDocument();
     expect(requests(CASE_PATH)).toHaveLength(before);
+  });
+
+  describe('focus', () => {
+    const box = () => screen.getByLabelText('Type your message');
+    const record = () => screen.getByRole('button', { name: 'Open the record' });
+    const undo = (tell: Awaited<ReturnType<typeof inHost>>) => { row = { ...LIVE_ROW }; return tell(false); };
+    /** A control of the page around the panel. */
+    const outside = () => document.body.appendChild(document.createElement('button'));
+    afterEach(() => document.querySelectorAll('body > button').forEach((button) => button.remove()));
+
+    it.each([['', undefined], [' in StrictMode', React.StrictMode]])('in the message box as the host says it: on the notice; on "Open the record" as it is undone: in the message box%s', async (_how, wrapper) => {
+      const tell = await inHost({ wrapper });
+      box().focus();
+      await tell(true);
+      expect(screen.getByRole('note')).toHaveFocus();
+      expect(screen.getByRole('note')).toHaveAttribute('tabindex', '-1');
+      record().focus();
+      await undo(tell);
+      expect(box()).toHaveFocus();
+    });
+
+    it('on another control of the composer as the server refuses: on the notice', async () => {
+      row = { ...LIVE_ROW, state: 'investigating', closure_reason: null, closed_at: null }; // A closed case takes no file.
+      await inHost();
+      const attach = screen.getByRole('button', { name: 'Upload file' });
+      attach.focus();
+      act(() => useAppStore.getState().setConversations({}));
+      expect(screen.queryByText('The log volume grew.')).toBeNull();
+      expect(attach).toHaveFocus(); // Drawn again, and nothing gave way.
+      archiveIt();
+      await refuseContent();
+      expect(screen.getByRole('note')).toHaveFocus();
+    });
+
+    it('in the page around the panel, or nowhere: it stays, both ways', async () => {
+      const tell = await inHost();
+      for (const at of [outside(), document.body]) {
+        (document.activeElement as HTMLElement).blur();
+        at.focus();
+        await tell(true);
+        shownArchived();
+        expect(at).toHaveFocus();
+        await undo(tell);
+        expect(composer()).toBeInTheDocument();
+        expect(at).toHaveFocus();
+      }
+    });
+
+    it('in the message box, and another case, known to be archived, is opened: not on its notice', async () => {
+      await inHost({ initialCase: { kind: 'existing', caseId: 'case-2' } });
+      box().focus();
+      act(() => useAppStore.setState({ archivedCaseIds: { [CASE]: true } }));
+      act(() => useAppStore.getState().handleCaseSelect(CASE));
+      shownArchived();
+      expect(screen.getByRole('note')).not.toHaveFocus();
+    });
+
+    it('in the sidebar, on the row of another case that turns out archived: it stays', async () => {
+      await inHost({ initialCase: { kind: 'existing', caseId: 'case-2' } });
+      const listed = screen.getByRole('button', { name: 'Menu for Disk pressure' });
+      listed.focus();
+      archiveIt();
+      fireEvent.click(screen.getByText('Disk pressure'));
+      expect(listed).toHaveFocus();
+      await waitFor(shownArchived);
+      expect(screen.getByRole('note')).not.toHaveFocus();
+    });
   });
 
   it('"Open the record" calls the host\'s own way, the one it has now, and nothing else', async () => {
