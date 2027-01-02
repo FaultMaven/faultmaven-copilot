@@ -116,9 +116,9 @@ export function unsentAttachmentsNotice(
 
 /**
  * What the user is told when a submission never reached a case. The input never
- * left the browser, so the wording is definite whatever became of the case; the
- * composer still holds it, unless the caller says `inputKept: false` (the user
- * opened another case meanwhile, which resets the composer, #339).
+ * left the browser, so the wording is definite whatever became of the case.
+ * `inputKept` is the composer's own answer, asked as the notice is made
+ * (`InputKept`); without it nothing is said about the message box.
  *
  * It advises sign-in only for an `AuthenticationError` cause or when the caller
  * asks, never for a session being refreshed (`SessionExpiredError`). A cause
@@ -138,7 +138,7 @@ export function notSentError(
     ?? (unsent.hasQuery ? 'Your message was not sent.' : 'Your submission was not sent.');
   const detail = classified ? classified.userMessage : reason;
   return new TurnNotSentError(
-    `${notice} ${detail}${options.inputKept === false ? '' : ' Your input is still in the message box.'}`,
+    `${notice} ${detail}${options.inputKept ? ' Your input is still in the message box.' : ''}`,
     signIn ? 'Sign in first, then send again.' : 'Send again to retry.',
     cause instanceof Error ? cause : undefined,
   );

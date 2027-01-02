@@ -49,12 +49,14 @@ const patiently = async () => { while (waiting.length) { await act(async () => {
 /** Opens the panel on a new chat. */
 const newChat = async () => {
   const stub = createStubHost();
-  const { store } = sharedStore('chrome.storage', { hasCompletedFirstRun: true, faultmaven_data_owner_id: 'alice',
+  const tab = sharedStore('chrome.storage', { hasCompletedFirstRun: true, faultmaven_data_owner_id: 'alice',
     conversationCacheVersion: CONVERSATION_CACHE_VERSION, faultmaven_owned_keys: ['conversationCacheVersion'] });
+  const { store } = tab;
   setHostStore(store);
   render(<CopilotPanel host={{ ...stub.host, store, session: { ...stub.host.session, user: { id: 'alice', username: 'alice', roles: ['user'] } } }} />);
   await settle();
   act(() => useAppStore.getState().startNewChat());
+  return tab;
 };
 
 beforeEach(async () => {
@@ -96,7 +98,7 @@ beforeEach(async () => {
   await caseCacheManager.invalidateCache();
   useAppStore.setState({
     initializingCapabilities: false, capabilitiesError: null, sidebarCollapsed: false, currentUser: null, activeCaseId: null, activeCase: null,
-    hasUnsavedNewChat: false, conversations: {}, conversationTitles: {}, titleSources: {}, pinnedCases: new Set(), sessionId: null,
+    hasUnsavedNewChat: false, conversations: {}, conversationTitles: {}, titleSources: {}, pinnedCases: new Set(), sessionId: null, writeDeniedCaseIds: {},
   } as never);
   debouncedPersist.cancel();
 });
@@ -169,30 +171,93 @@ describe('a new chat whose case cannot be made', () => {
       expect(there()).toBe(false);
     });
 
-  /** Sends, opens another case while `request` is out, and lets it fail. */
-  const leaves = async (kind: keyof typeof inputs, request: string) => {
+  const press = async (name: string) => { fireEvent.click(screen.getByRole('button', { name })); await settle(); };
+  const opensAnotherCase = async () => { fireEvent.click(screen.getByText('Another case')); await settle(); };
+  /** Sends, does `meanwhile` while `request` is out, and lets it fail. */
+  const sendsAnd = async (kind: keyof typeof inputs, meanwhile: () => Promise<unknown>, request = 'POST /api/v1/cases') => {
     inputs[kind].put();
     answers[request] = [400, { detail: 'No' }];
     held = request;
     await send();
-    fireEvent.click(screen.getByText('Another case'));
-    await settle();
+    await meanwhile();
     await release();
-    expect(useAppStore.getState().activeCaseId).toBe('case-a');
     expect(screen.getByRole('alert')).toHaveTextContent(/not sent\./);
+  };
+  const saysItIsThere = (kind: keyof typeof inputs) => {
+    expect(inputs[kind].there()).toBe(true);
+    expect(screen.getByRole('alert')).toHaveTextContent(KEPT);
+  };
+  const saysNothingOfIt = (kind: keyof typeof inputs) => {
     expect(inputs[kind].there()).toBe(false);
     expect(screen.getByRole('alert')).not.toHaveTextContent(KEPT);
   };
 
   it.each(kinds)('does not say that its %s is in the message box of a case opened meanwhile', async (kind) => {
     await newChat();
-    await leaves(kind, 'POST /api/v1/cases');
+    await sendsAnd(kind, opensAnotherCase);
+    expect(useAppStore.getState().activeCaseId).toBe('case-a');
+    saysNothingOfIt(kind);
   });
 
-  it('nor when it was the session that could not be made', async () => {
+  it.each(kinds)('does not say so of its %s when that case has no message box', async (kind) => {
+    await newChat();
+    answers['GET /api/v1/cases/case-a'] = [200, { ...row('case-a', 'Another case'), driver_id: 'bob' }];
+    useAppStore.setState({ writeDeniedCaseIds: { 'case-a': true } });
+    await sendsAnd(kind, opensAnotherCase);
+    expect(screen.queryByLabelText('Type your message')).toBeNull();
+    expect(screen.getByRole('alert')).not.toHaveTextContent(KEPT);
+  });
+
+  it.each(kinds)('says that its %s is there when New Case was pressed meanwhile, which keeps it', async (kind) => {
+    await newChat();
+    await sendsAnd(kind, () => press('New Case'));
+    saysItIsThere(kind);
+  });
+
+  it.each([['the case', 'POST /api/v1/cases'], ['the session', 'POST /api/v1/sessions']])(
+    'does not say so in another new chat, reached through another case, when %s could not be made', async (_what, request) => {
+      if (request.endsWith('sessions')) answers[request] = [400, { detail: 'No' }];
+      await newChat();
+      await sendsAnd('file', async () => { await opensAnotherCase(); await press('New Case'); }, request);
+      expect(useAppStore.getState()).toMatchObject({ activeCaseId: null, hasUnsavedNewChat: true });
+      saysNothingOfIt('file');
+    });
+
+  it('says so when the session could not be made and nothing else was opened', async () => {
     answers['POST /api/v1/sessions'] = [400, { detail: 'No' }];
     await newChat();
-    await leaves('file', 'POST /api/v1/sessions');
+    await sendsAnd('file', settle, 'POST /api/v1/sessions');
+    saysItIsThere('file');
     expect(sent('/api/v1/cases')).toEqual([]);
+  });
+
+  it('does not say so of a file removed meanwhile', async () => {
+    await newChat();
+    await sendsAnd('file', () => press('Remove file'));
+    saysNothingOfIt('file');
+  });
+
+  it.each(kinds)('says that its %s is there when the case was made but could not be stored as the open one', async (kind) => {
+    const tab = await newChat();
+    inputs[kind].put();
+    answers['POST /api/v1/cases'] = [201, row('case-new', 'Case-261201-1')];
+    tab.browser.at = (op) => { if (op.items?.faultmaven_current_case === 'case-new') throw new Error('full'); };
+    await send();
+    saysItIsThere(kind);
+    expect(sent('/api/v1/cases/case-new/turns')).toEqual([]);
+  });
+
+  // No path of the panel leads here now: a case id that was never made real is rolled back.
+  it('does not say so of a suggestion that was pressed: it was in no message box', async () => {
+    await newChat();
+    act(() => useAppStore.setState({ activeCaseId: 'opt_case_old', activeCase: row('opt_case_old', 'Old'), hasUnsavedNewChat: false,
+      conversations: { opt_case_old: [{ id: 'm1', question: '', response: 'Which?', timestamp: '2026-12-01T00:00:00Z', optimistic: false,
+        suggestedActions: [{ label: 'The disk', type: 'DECIDE', payload: 'It is the disk' }] }] } } as never));
+    answers['POST /api/v1/cases'] = [400, { detail: 'No' }];
+    fireEvent.click(screen.getByText('The disk'));
+    await settle();
+    expect(screen.getByRole('alert')).toHaveTextContent(/Your message was not sent\./);
+    expect(box().value).toBe('');
+    expect(screen.getByRole('alert')).not.toHaveTextContent(KEPT);
   });
 });

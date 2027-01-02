@@ -23,7 +23,7 @@
  * `ComposerHandle.openDataBox`: the user corrects what it holds and sends it.
  */
 
-import React, { useState, useRef, useEffect, useImperativeHandle } from 'react';
+import React, { useState, useRef, useEffect, useImperativeHandle, useLayoutEffect } from 'react';
 import { useHost } from '../../host';
 import { createLogger } from '../../../lib/utils/logger';
 import {
@@ -68,6 +68,13 @@ export type TurnSubmitResult = {
 };
 
 /**
+ * The composer's answer, when called, to whether the input of this send is in
+ * the message box, or is put back there by `{ sent: false }`. Nothing else can
+ * tell: a reset, a removed file and an unmounted box are the composer's own.
+ */
+export type InputKept = () => boolean;
+
+/**
  * Payload for submissions with attachments (files, pasted data, page content).
  * Sent via the unified /turns endpoint.
  */
@@ -81,6 +88,7 @@ export interface TurnPayload {
   queryIsGenerated?: boolean;
   /** Source URL for page_capture inputs */
   sourceUrl?: string;
+  inputKept?: InputKept;
 }
 
 /**
@@ -127,7 +135,8 @@ export interface UnifiedInputBarProps {
   onQuerySubmit: (
     query: string,
     intent: TurnIntent | undefined,
-    source: QuerySource
+    source: QuerySource,
+    inputKept: InputKept
   ) => void | Promise<QuerySubmitResult | void>;
   onTurnSubmit: (payload: TurnPayload) => Promise<TurnSubmitResult>;
 
@@ -288,6 +297,15 @@ export function UnifiedInputBar({
   const ownClaimsRef = useRef<Set<string>>(new Set());
   /** Moves on every reset, so an outcome that lands after one restores nothing. */
   const resetGenerationRef = useRef(0);
+  // While the textpad is open, what it shows IS the paste: Send carries it as
+  // Done would, and an emptied textpad means no pasted data.
+  const pastedData = showPasteScratchpad ? stripBlankEdgeLines(pasteDraft) : stagedPastedContent;
+  /** What the message box shows now; `null` while there is none on the page. */
+  const shownRef = useRef<{ input: string; file: File | null; page: string | null; pastedData: string } | null>(null);
+  useLayoutEffect(() => {
+    shownRef.current = unsent ? null : { input, file: selectedFile, page: capturedPageUrl, pastedData };
+    return () => { shownRef.current = null; };
+  });
 
   useEffect(() => {
     const caret = pendingCaretRef.current;
@@ -381,9 +399,6 @@ export function UnifiedInputBar({
   const handleSubmit = async () => {
     const query = input.trim();
     const hasQuery = query.length > 0;
-    // While the textpad is open, what it shows IS the paste: Send carries it as
-    // Done would, and an emptied textpad means no pasted data.
-    const pastedData = showPasteScratchpad ? stripBlankEdgeLines(pasteDraft) : stagedPastedContent;
     const hasFile = selectedFile !== null;
     const hasPage = capturedPageUrl !== null && capturedPageContent.length > 0;
     const hasPasted = pastedData.length > 0;
@@ -435,7 +450,8 @@ export function UnifiedInputBar({
       setValidationError(null);
       const generation = resetGenerationRef.current;
       const stopListening = listenForOwnClaims();
-      const pending = onQuerySubmit(query, undefined, 'typed');
+      const pending = onQuerySubmit(query, undefined, 'typed',
+        () => generation === resetGenerationRef.current && shownRef.current?.input === '');
       setInput("");
       // Restore the text if the submission never reached the server, unless the
       // user has already started typing something else, or has opened another
@@ -455,7 +471,12 @@ export function UnifiedInputBar({
     setIsUploadingData(true);
     setValidationError(null);
 
-    const payload: TurnPayload = {};
+    const payload: TurnPayload = {
+      inputKept: () => {
+        const now = shownRef.current;
+        return now?.file === selectedFile && now.page === capturedPageUrl && now.pastedData === pastedData;
+      },
+    };
 
     // The box is always the user's message, never data.
     if (hasQuery) {

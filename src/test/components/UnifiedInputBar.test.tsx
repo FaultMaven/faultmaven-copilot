@@ -104,7 +104,7 @@ describe('UnifiedInputBar — a multi-line paste goes to the textpad (#327)', ()
     expect(screen.queryByText(/Large text detected/i)).not.toBeInTheDocument();
     fireEvent.keyDown(box(), { key: 'Enter', shiftKey: false });
     await waitFor(() => expect(mockQuerySubmit).toHaveBeenCalledTimes(1));
-    expect(mockQuerySubmit).toHaveBeenCalledWith(typed, undefined, 'typed');
+    expect(mockQuerySubmit).toHaveBeenCalledWith(typed, undefined, 'typed', expect.any(Function));
     expect(mockTurnSubmit).not.toHaveBeenCalled();
   });
 
@@ -394,7 +394,7 @@ describe('UnifiedInputBar — a multi-line paste goes to the textpad (#327)', ()
     await Promise.resolve();
 
     // Question mode submission goes through onQuerySubmit
-    expect(mockQuerySubmit).toHaveBeenCalledWith('why is my service down?', undefined, 'typed');
+    expect(mockQuerySubmit).toHaveBeenCalledWith('why is my service down?', undefined, 'typed', expect.any(Function));
     // Should NOT also fire the unified turn path
     expect(mockTurnSubmit).not.toHaveBeenCalled();
   });
@@ -446,7 +446,7 @@ describe('UnifiedInputBar — #337 review: undo, the open textpad and the length
     fireEvent.click(screen.getByRole('button', { name: /^edit$/i }));
     fireEvent.change(textpad(), { target: { value: '' } });
     send();
-    await waitFor(() => expect(query).toHaveBeenCalledWith('why?', undefined, 'typed'));
+    await waitFor(() => expect(query).toHaveBeenCalledWith('why?', undefined, 'typed', expect.any(Function)));
     expect(turn).not.toHaveBeenCalled();
   });
 
@@ -468,7 +468,7 @@ describe('UnifiedInputBar — #337 review: undo, the open textpad and the length
     fireEvent.click(putBack());
     expect(screen.queryByText(/Pasted context/)).not.toBeInTheDocument();
     send();
-    await waitFor(() => expect(query).toHaveBeenCalledWith(lines(3), undefined, 'typed'));
+    await waitFor(() => expect(query).toHaveBeenCalledWith(lines(3), undefined, 'typed', expect.any(Function)));
     expect(turn).not.toHaveBeenCalled();
   });
 
@@ -514,6 +514,34 @@ describe('UnifiedInputBar — what stays staged when a submission fails (#312)',
     expect(screen.getByLabelText(/Type your message/i)).toHaveValue('why?');
   });
 
+  it('a captured page removed while it is being sent is no longer in the message box', async () => {
+    const stub = createStubHost();
+    stub.capture!.mockResolvedValue({ content: 'captured', url: 'https://app.example.com/' });
+    const turn = vi.fn().mockReturnValue(new Promise(() => {}));
+    render(<UnifiedInputBar onQuerySubmit={vi.fn()} onTurnSubmit={turn} />, { wrapper: hostWrapper(stub.host) });
+    fireEvent.click(screen.getByRole('button', { name: /Analyze current page/i }));
+    await screen.findByText(/app\.example\.com/);
+    fireEvent.click(screen.getByRole('button', { name: /send/i }));
+    await waitFor(() => expect(turn).toHaveBeenCalledTimes(1));
+    const { inputKept } = turn.mock.calls[0][0];
+    expect(inputKept()).toBe(true);
+    fireEvent.click(screen.getByTitle('Remove'));
+    expect(inputKept()).toBe(false);
+  });
+
+  it('a case archived meanwhile lists the file as not sent: it is in no message box', async () => {
+    const turn = vi.fn().mockReturnValue(new Promise(() => {}));
+    const bar = (props = {}) => <UnifiedInputBar onQuerySubmit={vi.fn()} onTurnSubmit={turn} {...props} />;
+    const { rerender } = render(bar(), { wrapper: hostWrapper(createStubHost().host) });
+    fireEvent.change(screen.getByLabelText('File input'), { target: { files: [new File(['boom'], 'app.log', { type: 'text/plain' })] } });
+    fireEvent.click(screen.getByRole('button', { name: /send/i }));
+    await waitFor(() => expect(turn).toHaveBeenCalledTimes(1));
+    const { inputKept } = turn.mock.calls[0][0];
+    expect(inputKept()).toBe(true);
+    rerender(bar({ unsent: [] }));
+    expect(inputKept()).toBe(false);
+  });
+
   it('clears everything on success', async () => {
     const turn = vi.fn().mockResolvedValue({ success: true, message: '', sent: true });
     await stage(turn);
@@ -554,8 +582,12 @@ describe('UnifiedInputBar — what stays staged when a submission fails (#312)',
 
     it('does not overwrite what the user typed in the meantime', async () => {
       let settle!: (v: { sent: boolean }) => void;
-      const box = renderQuery(vi.fn().mockReturnValue(new Promise((r) => { settle = r; })));
+      const query = vi.fn().mockReturnValue(new Promise((r) => { settle = r; }));
+      const box = renderQuery(query);
+      const inputKept = query.mock.calls[0][3];
+      expect(inputKept()).toBe(true); // It would be put back.
       fireEvent.change(box, { target: { value: 'something else' } });
+      expect(inputKept()).toBe(false);
       settle({ sent: false });
       await Promise.resolve();
       await Promise.resolve();
@@ -613,7 +645,7 @@ describe('UnifiedInputBar — a closed case sends nothing it will refuse (#318)'
     fireEvent.click(putBack());
     send();
     await waitFor(() => expect(q).toHaveBeenCalledTimes(1));
-    expect(q).toHaveBeenCalledWith(lines(threshold), undefined, 'typed');
+    expect(q).toHaveBeenCalledWith(lines(threshold), undefined, 'typed', expect.any(Function));
     expect(t).not.toHaveBeenCalled();
   });
 
